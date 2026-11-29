@@ -8,10 +8,10 @@ import time
 import unittest
 
 if __package__:
-    from .behavior_harness import DELEGATE, SPEAK_PLAIN, Harness, run_virtual, script
+    from .behavior_harness import DELEGATE, SPEAK, SPEAK_PLAIN, Harness, run_virtual, script
     from .test_behavior_corpus import DELEGATE_TASK
 else:
-    from behavior_harness import DELEGATE, SPEAK_PLAIN, Harness, run_virtual, script
+    from behavior_harness import DELEGATE, SPEAK, SPEAK_PLAIN, Harness, run_virtual, script
     from test_behavior_corpus import DELEGATE_TASK
 
 cut_in = importlib.import_module('plugins._convo.helpers.convo_cut_in')
@@ -329,6 +329,83 @@ class Timers(Loop):
         early, later = self.play(scenario, proposals=[None], model_deltas=[('Sorry to cut in: your tea timer went off. Go on.', .1)])
         self.assertEqual(early, [])                 # just gone off: it can wait for a pause at the default level...
         self.assertEqual(later, ['now'])            # ...not for ever
+
+
+class Review(Loop):
+    """What the independent review of 2026-11-29 found, each reproduced first."""
+    def test_a_request_admitted_while_it_was_said_still_waits_for_its_cut_in(self):
+        async def scenario(h):
+            h.cut_in_text = {'speech': ['NOW: Hold on, that would delete your only backup. Go on.']}
+            sequence = await self.talking(h, seconds=7)
+            turn = self.cut_events(h)[0]['turn_id']
+            before = [a for a in h.answers if a.get('audio') and cut_in.ASKED not in str(a.get('system'))]
+            await h.candidate('u', h.audio('rest'), sequence=sequence, final=True)
+            await h.advance(1)
+            during = [a for a in h.answers if a.get('audio') and cut_in.ASKED not in str(a.get('system'))]
+            await self.heard(h, turn)
+            await h.settle()
+            after = [a for a in h.answers if a.get('audio') and cut_in.ASKED not in str(a.get('system'))]
+            return len(before), len(during), len(after), self.marks()
+        before, during, after, marks = self.play(scenario, proposals=[None], default=SPEAK)    # SPEAK: an explicit request, admitted early
+        self.assertEqual((before, during), (0, 0))        # nothing answered while the cut-in is held or heard...
+        self.assertEqual(after, 1)                        # ...then once
+        self.assertIn('cut_in.heard', marks)
+
+    def test_a_result_whose_cut_in_was_stopped_is_still_told(self):
+        async def scenario(h):
+            await self.handed_over(h)
+            h.cut_in_text = {'result': NOW_RESULT}
+            await self.talking(h, seconds=4.5)
+            await h.interrupt()                           # Stop (or a barge-in) while it is held
+            await h.advance(30)
+            await h.settle()
+            return len([a for a in h.answers if ENDED in str(a.get('system'))])
+        self.assertEqual(self.play(scenario), 1)
+
+    def test_a_cut_in_whose_end_is_never_reported_does_not_hold_the_floor(self):
+        async def scenario(h):
+            h.cut_in_text = {'speech': ['NOW: Hold on, that would delete your only backup. Go on.']}
+            sequence = await self.talking(h, seconds=7)
+            turn = self.cut_events(h)[0]['turn_id']
+            await h.cut_in_report(turn, 'started')        # ...and then the page says nothing more (a lost report, a reload)
+            await h.candidate('u', h.audio('rest'), sequence=sequence, final=True)
+            await h.advance(cut_in.PLAYING_AT_MOST + 10)
+            await h.settle()
+            replies = [a for a in h.answers if a.get('audio') and cut_in.ASKED not in str(a.get('system'))]
+            return h.state.get('cut_in'), len(replies)
+        current, replies = self.play(scenario, proposals=[None])
+        self.assertIsNone(current)
+        self.assertEqual(replies, 1)
+
+    def test_going_on_after_a_cut_in_heard_after_they_finished_keeps_what_they_had_said(self):
+        async def scenario(h):
+            h.cut_in_text = {'speech': ['NOW: Hold on, that would delete your only backup. Go on.']}
+            sequence = await self.talking(h, seconds=7)
+            turn = self.cut_events(h)[0]['turn_id']
+            first = h.audio('rest')
+            await h.candidate('u', first, sequence=sequence, final=True)        # they finish while it is held...
+            await h.advance(.5)
+            await self.heard(h, turn)                                           # ...it plays and is heard...
+            await h.advance(1)
+            await h.candidate('w', h.audio('more'), final=True)                 # ...and they go on within the hand-back moment
+            await h.settle()
+            replies = [a for a in h.answers if a.get('audio') and cut_in.ASKED not in str(a.get('system'))]
+            return [first in (a.get('earlier_audio') or []) or a.get('audio') == first for a in replies], h.state.get('handback')
+        carried, handback = self.play(scenario, proposals=[None])
+        self.assertTrue(carried and carried[-1])          # the answer to what they added also hears what they had said
+        self.assertFalse(handback)
+
+    def test_stopping_voice_leaves_no_hand_back_behind(self):
+        async def scenario(h):
+            h.cut_in_text = {'speech': ['NOW: Hold on. Go on.']}
+            sequence = await self.talking(h, seconds=7)
+            await h.candidate('u', h.audio('rest'), sequence=sequence, final=True)
+            await h.advance(.5)
+            await h.handler._cancel(h.state)
+            return h.state.get('handback'), h.state.get('cut_in')
+        handback, current = self.play(scenario, proposals=[None])
+        self.assertFalse(handback)
+        self.assertIsNone(current)
 
 
 if __name__ == '__main__':

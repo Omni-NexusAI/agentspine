@@ -1518,6 +1518,7 @@ export const store = createStore('convo', {
                     // Stopped as audio.interrupt() always did (the playback generation moves on at once); with `fade_ms` the
                     // audio already playing fades to silence over that time first.
                     audio?.interrupt(event.fade_ms); hold(false, true); this.draft = '';
+                    cutIn?.over();                                    // a cut-in held or playing belongs to the epoch that just ended
                     mark(event.turn_id, 'interrupt_done');
                     return;
                 }
@@ -1558,6 +1559,8 @@ export const store = createStore('convo', {
                     if (event.type === 'ui.setting') { void answerSetting(event); return; }
                     // The spoken notice of a finished task could not be spoken: it is offered again (the server bounds how often).
                     if (event.type === 'notice_retry') { if (event.job_id) noticeSeen.delete(String(event.job_id)); return; }
+                    // A cut-in is over (heard, stopped or dropped): said whatever the epoch is now.
+                    if (event.type === 'cut_in.over') { cutIn?.over(String(event.turn_id || '')); return; }
                 }
                 if (client !== ownedClient || !this.session || event?.session_id !== this.session.id || event.epoch !== this.session.epoch) return;
                 if (event.type === 'interpret.state') {
@@ -1595,7 +1598,6 @@ export const store = createStore('convo', {
                 if (event.type === 'state' || event.type === 'text.delta' || event.type === 'error') { this.loading = ''; this.activity = ''; }
                 if (event.type === 'state') { this.state = event.state; lastActivity = Date.now(); updateOrb(); }
                 if (event.type === 'error') { if (audio?.pcm?.size) audio.interrupt(); failTurn(new Error(event.message), event.turn_id); }
-                if (event.type === 'cut_in.over') { cutIn?.over(String(event.turn_id || '')); return; }
                 // A cut-in's audio (the assistant taking the floor while the user still speaks) waits for a pause (cut-in.js).
                 if (cutIn?.offer(event)) { cutInTick(); return; }
                 if (event.type === 'text.delta') replyWorks(typeof event.turn_id === 'string' ? event.turn_id : '');

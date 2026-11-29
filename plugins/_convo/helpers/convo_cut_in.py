@@ -33,6 +33,7 @@ URGENCIES = ('now', 'soon', 'later')
 PAUSE = 0.25          # page: a gap of this much silence inside the user's speech is a moment to cut in
 HOLD = {'now': 6.0, 'soon': 4.0}   # page: a prepared cut-in waits at most this long for such a gap; then NOW plays, SOON is dropped
 YIELD = 0.6           # page: this much of the user's voice over a cut-in stops it
+PLAYING_AT_MOST = 60.0   # a cut-in that began playing is not waited for longer than this (or its audio's own length and a margin)
 HANDBACK = 2.5        # after a cut-in was heard, the user's interrupted thought waits this long for them to go on before it is answered
 CHECK_AFTER = 5.0     # the user's speech is heard by the conversation model once they have spoken this long...
 CHECK_EVERY = 3.0     # ...and again after this much more speech

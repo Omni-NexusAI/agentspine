@@ -404,7 +404,7 @@ class Realtime(WsHandler):
     async def _cancel(self, state, *, candidates=True):
         # A chapter being written on a cloud provider takes nothing from a reply: an admitted utterance does not stop it.
         upkeep = [] if not candidates and self._server(state)['kind'] == 'remote' else ['compact_task']
-        keys = ['task', 'warm_task', 'cut_in_task'] + upkeep + (['candidate_task', 'policy_task', 'weigh_task'] if candidates else [])
+        keys = ['task', 'warm_task'] + upkeep + (['candidate_task', 'policy_task', 'weigh_task', 'cut_in_task'] if candidates else [])
         tasks = [state.get(key) for key in keys]
         for task in tasks:
             if task and not task.done():
@@ -421,6 +421,7 @@ class Realtime(WsHandler):
             for memory in ('cont', 'remarks', 'ring'):
                 if state.get(memory) is not None:
                     state[memory].clear()
+            state.pop('handback', None)
             # An open question does not outlive the conversation it was asked in (the panel drops its card when voice stops).
             record = state.get('pending')
             state.pop('unheard', None)
@@ -1143,7 +1144,7 @@ class Realtime(WsHandler):
                 if (final and verdict == 'admit' and disposition == 'admit' and not requested and merge is None and alone is None
                         and not candidate['admitted']):
                     after = self._unheard(state)
-                if final and disposition == 'admit' and candidate.get('cut_in') and not candidate['admitted']:
+                if final and disposition == 'admit' and candidate.get('cut_in'):
                     # A cut-in came while this was being said: it is heard to its end first, then the user has a moment to go on
                     # (HANDBACK) and what they add takes this over (left_over); else this is answered. Never answered on its own at once.
                     running = state.get('cut_in')
@@ -1156,6 +1157,9 @@ class Realtime(WsHandler):
                     reading = state.get('cut_in_task')
                     if reading is not None and not reading.done() and state.get('cut_in') is None:
                         reading.cancel()             # the user finished before it was read: the reply itself answers them
+                cut_live = state.get('cut_in')
+                if not final and cut_live is not None and candidate.get('cut_in') == cut_live['turn']:
+                    disposition = 'withhold'        # what it cut into is not taken for an interruption of it (it yields on its own)
                 if disposition == 'admit' and not candidate['admitted'] and after is None:
                     old_epoch = epoch
                     if candidate.get('overlap'):
@@ -1550,6 +1554,8 @@ class Realtime(WsHandler):
         finally:
             if turn in waiters:
                 waiters.remove(turn)
+            if not begun or state.get('current_turn') != turn:
+                state.get('handback', set()).discard(turn)         # joined, cancelled or never begun: no hand-back is owed for it
 
     async def _note_unjudged(self, sid, state, session, turn, reason):
         """Said once until the classifier answers again: the conversation goes on without it, and the user knows why."""
@@ -3141,15 +3147,18 @@ class Realtime(WsHandler):
             if not claimed:
                 state.setdefault('results_done', set()).add(job['id'])
                 return
-            outcome = await self._cut_in_deliver(sid, state, session, claimed['notice_turn'], words, urgency, 'result', candidate)
-            if outcome == 'heard':
-                state.setdefault('results_done', set()).add(job['id'])
-                self._result_in_history(state, session, sid, claimed['notice_turn'], claimed)
-            elif not store.release_notice(session['id'], sid, job['id'], claimed['notice_turn']):
-                state.setdefault('results_done', set()).add(job['id'])     # (cannot be offered again: its words go to the next reply)
-            else:
-                state.setdefault('results_at', {})[job['id']] = asyncio.get_running_loop().time()   # told in the next quiet moment
-                state['cut_in_note'] = None                                   # ...in full, so the next reply is not told it as well
+            outcome = 'failed'
+            try:
+                outcome = await self._cut_in_deliver(sid, state, session, claimed['notice_turn'], words, urgency, 'result', candidate)
+            finally:
+                if outcome == 'heard':
+                    state.setdefault('results_done', set()).add(job['id'])
+                    self._result_in_history(state, session, sid, claimed['notice_turn'], claimed)
+                elif not store.release_notice(session['id'], sid, job['id'], claimed['notice_turn']):
+                    state.setdefault('results_done', set()).add(job['id'])     # (cannot be offered again: its words go to the next reply)
+                else:
+                    state.setdefault('results_at', {})[job['id']] = asyncio.get_running_loop().time()   # told in the next quiet moment
+                    state['cut_in_note'] = None                                   # ...in full, so the next reply is not told it as well
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -3160,7 +3169,7 @@ class Realtime(WsHandler):
         heard; otherwise the next quiet moment says it as before."""
         cut_in = self._helper('convo_cut_in')
         try:
-            words = await self._timer_words(state, due, cut_in.HOW)
+            words = (await self._timer_words(state, due, cut_in.HOW)).strip()
             if not words or self._open_candidate(state) is not candidate:
                 return
             turn = state['service'].store.note_turn(session['id'], sid, session['epoch'], 'A timer the user set went off', 'timer.due', {'count': len(due)})
@@ -3200,6 +3209,7 @@ class Realtime(WsHandler):
         time) or 'failed'. It holds the floor meanwhile (state['task']), so what the user was saying waits for it (_candidate_loop)."""
         cut_in = self._helper('convo_cut_in')
         loop = asyncio.get_running_loop()
+        state['cut_in_heard'] = False
         if not self._cut_in_free_for(state) or self._open_candidate(state) is not candidate:
             return 'failed'
         current = asyncio.current_task()
@@ -3207,7 +3217,6 @@ class Realtime(WsHandler):
         cut = state['cut_in'] = {'turn': turn, 'urgency': urgency, 'source': source, 'text': text, 'status': 'held',
                                  'candidate': candidate['turn'], 'outcome': loop.create_future()}
         candidate['cut_in'] = turn
-        state['cut_in_heard'] = False
         self._mark(turn, 'cut_in.held', urgency=urgency, source=source)
         outcome, heard = 'failed', ''
         try:
@@ -3215,25 +3224,31 @@ class Realtime(WsHandler):
             await self._say(sid, state, session, turn, text, role)
             await self._send(sid, state, session, turn, 'cut_in.sent')            # nothing more of it comes
             deadline = loop.time() + cut_in.HOLD.get(urgency, 4.0) + 3.0
+            begun = None
             while not cut['outcome'].done():
                 if not self._current(sid, state, session['epoch']):
                     break
                 if cut['status'] == 'started':
+                    begun = begun or loop.time()
+                    finish = self._heard_by(state)
                     if not any(phrase.get('turn') == turn for phrase in state['phrases'].values()):
                         cut['outcome'].set_result('heard')
+                        break
+                    if loop.time() >= min(begun + cut_in.PLAYING_AT_MOST, (finish if finish is not None else begun) + AFTER_REPLY_MARGIN):
+                        cut['outcome'].set_result('heard')        # its audio would long have ended (as any reply's): not waited for
                         break
                 elif loop.time() > deadline:
                     cut['outcome'].set_result('dropped')          # the page never said: as if no pause came
                     break
                 await asyncio.sleep(.05)
             outcome = cut['outcome'].result() if cut['outcome'].done() else 'failed'
-            if outcome == 'heard':
-                heard = text
-            elif cut['status'] == 'started':
-                heard = cut.get('heard') or 'only its first words'
             self._mark(turn, 'cut_in.' + outcome, urgency=urgency, source=source)
             return outcome
         finally:
+            if outcome == 'heard':
+                heard = text
+            elif cut['status'] == 'started':
+                heard = cut.get('heard') or 'only its first words'          # (stopped, or cancelled after it began)
             for phrase_id in [key for key, phrase in state['phrases'].items() if phrase.get('turn') == turn]:
                 state['phrases'].pop(phrase_id, None)            # stopped or never played: nothing more of it is waited for
             state['cut_in_heard'] = bool(heard)
@@ -3250,7 +3265,10 @@ class Realtime(WsHandler):
             if state.get('task') is current:
                 state['task'] = None
             try:
-                await self._send(sid, state, session, turn, 'cut_in.over', outcome=outcome)
+                if self.connections.get(sid) is state:
+                    now = state.get('session') or session
+                    await self.emit_to(sid, 'convo.event', {'session_id': now['id'], 'epoch': now['epoch'], 'turn_id': turn,
+                                                            'type': 'cut_in.over', 'outcome': outcome})
             except Exception:
                 pass
 
@@ -3303,8 +3321,8 @@ class Realtime(WsHandler):
             if item['type'] == 'text.delta':
                 text += item['text']
             if item['type'] in {'tool.proposal', 'error'} or len(text) > 600:
-                return ''
-        return self._helper('convo_plaintext').spoken(text).strip()
+                raise ValueError('Invalid timer notice')
+        return self._helper('convo_plaintext').spoken(text)
 
     # ---- owed answers -------------------------------------------------------------------------------------------------------
     @staticmethod
@@ -3495,8 +3513,6 @@ class Realtime(WsHandler):
             text = await self._timer_words(state, due)
             if not self._current(sid, state, session['epoch']):
                 return
-            if not text:
-                raise ValueError('Invalid timer notice')
             await self._send(sid, state, session, turn, 'text.delta', text=text)
             await self._say(sid, state, session, turn, text, role)
             s.store.settle(session['id'], sid, session['epoch'], turn, text)
@@ -4416,13 +4432,18 @@ class Realtime(WsHandler):
             until = state.get("reply_after", {}).pop(turn, None)
             handback = turn in state.get('handback', ())
             state.get('handback', set()).discard(turn)
-            if until is not None and not await self._unfinished_wait(sid, state, turn, epoch, until):
-                self._mark(turn, 'cont.withdrawn')
-                if handback and audio is not None:
-                    # Cut into, then carried on: what they add is answered together with this (_join, left_over).
-                    state.setdefault('left_over', []).append((asyncio.get_running_loop().time() - 1.0, audio))
-                    state['left_over_at'] = asyncio.get_running_loop().time()
-                return
+            if until is not None:
+                try:
+                    waited = await self._unfinished_wait(sid, state, turn, epoch, until)
+                except asyncio.CancelledError:
+                    if handback and audio is not None:
+                        # Cut into, then carried on (what they added took this over): it is answered together with that (_join).
+                        state.setdefault('left_over', []).append((asyncio.get_running_loop().time() - 1.0, audio))
+                        state['left_over_at'] = asyncio.get_running_loop().time()
+                    raise
+                if not waited:
+                    self._mark(turn, 'cont.withdrawn')
+                    return
             if decision.speech == "silent" and decision.action == "prepare":
                 s.store.settle(session["id"], sid, epoch, turn, "")
                 return

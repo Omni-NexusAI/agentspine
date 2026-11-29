@@ -17,9 +17,9 @@ export class CutIn {
     offer(event) {
         if (!event || !event.cut_in || !String(event.type || '').startsWith('audio.')) return false;
         const turn = String(event.turn_id || '');
-        if (!this.current || this.current.turn !== turn) {
-            if (this.current && this.current.state === 'playing') return false;          // never two at once: an older one plays on
-            this.current = { turn, urgency: event.cut_in === 'now' ? 'now' : 'soon', events: [], since: this.clock(), state: 'held', voicedFrom: 0, onset: null };
+        if (!this.current || this.current.turn !== turn || this.current.epoch !== event.epoch) {
+            // The server has one at a time: another one (or one of another epoch) means the old one is over.
+            this.current = { turn, epoch: event.epoch, urgency: event.cut_in === 'now' ? 'now' : 'soon', events: [], since: this.clock(), state: 'held', voicedFrom: 0, onset: null };
         }
         const cut = this.current;
         if (cut.state === 'held') { cut.events.push(event); this.tick(); return true; }

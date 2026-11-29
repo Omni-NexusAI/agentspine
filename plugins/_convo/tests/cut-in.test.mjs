@@ -60,3 +60,13 @@ test('other audio is never held, and the server saying it is over clears it', ()
     r.cut.over('other'); assert.equal(r.cut.holding(), true);
     r.cut.over('c'); assert.equal(r.cut.holding(), false);
 });
+
+test('a new cut-in, or one of a newer epoch, replaces an old one instead of playing over the user', () => {
+    const r = rig({ open: false });
+    r.cut.offer({ ...event(1), epoch: 1 });                                     // played: nobody was speaking
+    Object.assign(r.heard, { open: true, silence: 0, voiced: 1, onset: 3 });
+    r.cut.offer({ ...event(2, 'now', 'audio.phrase', 'c'), epoch: 2 });         // the same turn id after an epoch change: held, not played
+    assert.deepEqual(r.played, [1]); assert.equal(r.cut.holding(), true);
+    r.cut.offer({ ...event(3, 'now', 'audio.phrase', 'd'), epoch: 2 });         // another cut-in: it takes the old one's place, held
+    assert.deepEqual(r.played, [1]); assert.equal(r.cut.current.turn, 'd');
+});

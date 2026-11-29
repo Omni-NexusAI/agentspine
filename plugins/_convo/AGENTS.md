@@ -823,11 +823,15 @@
     `_send`) and the page holds them until a gap of `PAUSE` seconds in the user's speech or until no utterance is open, at most `HOLD`
     seconds (then NOW plays and SOON is dropped). The page reports `convo.cut_in` started (the words are shown then, not before),
     `yielded` (the user's voice for `YIELD` seconds over it: stopped at once) or `dropped`; heard = started and every phrase played.
-    A page that says nothing counts as dropped after the hold and a margin. What was not heard is told to the next reply once, within
-    a minute (`told_later`, `_cut_in_note`, the same text in `_compose` and `_turn`).
+    A page that says nothing counts as dropped after the hold and a margin; one that started is not waited for past its audio's own
+    length and `AFTER_REPLY_MARGIN` (at most `PLAYING_AT_MOST`). What was not heard is told to the next reply once, within a minute
+    (`told_later`, `_cut_in_note`, the same text in `_compose` and `_turn`); a result whose cut-in was not heard, however it ended (a
+    cancel included), is released and told whole instead. `cut_in.over` reaches the page in whatever epoch is current, and the page
+    drops a held or playing cut-in at every `candidate.admitted` and whenever another one (or one of another epoch) arrives.
   - **What the user was saying**: the utterance a cut-in came into (`candidate['cut_in']`, kept only when it was heard) never stops it
-    and is never answered on its own at once: it waits for the cut-in (`_after_reply`) and then `HANDBACK` seconds (`handback`,
-    `reply_after`); what they add takes it over and is answered with it (`left_over`). A reading under way when the user finishes is
+    (its checks are not admitted while it is live) and is never answered on its own at once, admitted early or not: it waits for the
+    cut-in (`_after_reply`) and then `HANDBACK` seconds (`handback`, `reply_after`, cleared with the conversation); what they add takes
+    it over and is answered with it (`left_over`, put there when the wait is cancelled by it). A reading under way when the user finishes is
     cancelled (the reply answers them). Not built: a cut-in in the middle of a reply of Convo's own, and the omni modes' own timing
     (the same level is meant to cap them).
 - Live translation, stage 2: captions (`helpers/convo_interpreter.py`, 2026-11-29; VOICE_AGENT_MODES.md). Started by voice (the
