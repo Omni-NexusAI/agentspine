@@ -4,11 +4,11 @@ how often when it should not? Measured before anyone hears a cut-in.
     python plugins/_convo/tests/cut_in_measure.py                     says what it would do; sends nothing
     python plugins/_convo/tests/cut_in_measure.py --go --model-url ... --model ... --speech-url ... --speech-model ... --voice ...
 
-The held-out cases (cut_in_cases.json) are spoken by the user's speech server. Each spoken case is heard by the conversation model as
+The held-out cases (cut_in_cases.json, or another set with --cases: cut_in_cases_2/_3/_4.json, each written before a later wording was run on it) are spoken by the user's speech server. Each spoken case is heard by the conversation model as
 Convo asks it while the user is still speaking (convo_cut_in.speech_instruction, the conversation before it as history): once with the
 first part of the speech (the reason to cut in, when there is one, is said there) and once with all of it. Each finished-task case is
 read as Convo reads a result that arrives while the user speaks (convo_cut_in.item_instruction). Reported per case and per class: NOW,
-SOON and WAIT/LATER, the time to the answer, and the two numbers that decide whether the default level is usable: how often it cuts in
+SOON and LISTEN/LATER, the time to the answer, and the two numbers that decide whether the default level is usable: how often it cuts in
 where it should not (at most 5%) and how often it does where it should (at least 70%).
 
 The system text is a short stand-in for Convo's own (its rules and persona are not imported here), so these numbers describe the model's
@@ -57,14 +57,14 @@ def late(text):
 def speech_body(model, case, level, wav):
     content = [{'type': 'text', 'text': late(cut_in.speech_instruction(level))},
                {'type': 'input_audio', 'input_audio': {'data': base64.b64encode(wav).decode(), 'format': 'wav'}}]
-    return {'model': model, 'stream': True, 'max_tokens': 160, 'messages': [{'role': 'system', 'content': SYSTEM}] + history(case['history'])
+    return {'model': model, 'stream': True, 'max_tokens': 200, 'messages': [{'role': 'system', 'content': SYSTEM}] + history(case['history'])
             + [{'role': 'user', 'content': content}]}
 
 
 def result_body(model, case, level):
     system = (SYSTEM + '\n' + cut_in.item_instruction(level, 'result') + '\nJob status/result data: ' + json.dumps(case['result'])
               + '\nWhat the user is saying right now: ' + case['talking_about'])
-    return {'model': model, 'stream': True, 'max_tokens': 160,
+    return {'model': model, 'stream': True, 'max_tokens': 200,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': 'Decide as described, now.'}]}
 
 
@@ -132,6 +132,7 @@ def run(data, args, model, speech, say=print):
         times = sorted(r['total'] for r in mine if r['total'] is not None)
         report['levels'][level]['seconds to the answer'] = {'usual': times[len(times) // 2] if times else None,
                                                              'slowest tenth': times[int(len(times) * .9)] if times else None}
+    report['tried again after a network or server failure'] = getattr(model, 'retries', 0) + getattr(speech, 'retries', 0)
     report['rows'] = rows
     return report
 
@@ -150,11 +151,13 @@ def arguments(argv=None):
     parser.add_argument('--out', default='cut-in-measure')
     parser.add_argument('--allow-remote', action='store_true')
     parser.add_argument('--body', default='', help='JSON fields added to every request to the conversation model (e.g. {"reasoning": {"enabled": false}})')
+    parser.add_argument('--cases', default=str(HERE / 'cut_in_cases.json'), help='the held-out cases (cut_in_cases.json; cut_in_cases_2.json, _3 or _4 for the later sets)')
     return parser.parse_args(argv)
 
 
 def main(argv=None, say=print, server=measure.Server):
-    args, data = arguments(argv), load()
+    args = arguments(argv)
+    data = load(args.cases)
     if not args.go:
         say('It would send: ' + json.dumps(planned(data, args)))
         say('Nothing was sent. Add --go, with --model-url, --model, --speech-url, --speech-model and --voice, to measure.')

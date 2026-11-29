@@ -255,6 +255,59 @@ class Running(unittest.TestCase):
         server = measure.Server('http://127.0.0.1:9/v1', 'k', opener=Connection, clock=lambda: next(times))
         self.assertEqual(server.chat({'model': 'm'}), ('LANGUAGE: Spanish\nHEARD: hola\nSAY: hello', 1.0, 2.0, 4.0))
         self.assertEqual((sent[0][:2], sent[0][3]['Authorization']), (('POST', '/v1/chat/completions'), 'Bearer k'))
+        self.assertEqual(server.retries, 0)
+
+
+class Again(unittest.TestCase):
+    """A long measuring run survives a moment without network or a busy server, and nothing else."""
+
+    def server(self, failures, status=200):
+        import socket
+        tries, waits, times = [], [], iter(range(100))
+
+        class Answer:
+            def __init__(self):
+                self.status, self.lines = status, iter([b'data: {"choices":[{"delta":{"content":"SAY: hi"}}]}\n', b'data: [DONE]\n'])
+
+            def read(self):
+                return b''
+
+            def readline(self):
+                return next(self.lines, b'')
+
+        class Connection:
+            def request(self, *_):
+                tries.append(1)
+                if len(tries) <= failures:
+                    raise socket.gaierror(11001, 'getaddrinfo failed')
+
+            def getresponse(self):
+                return Answer()
+        server = measure.Server('http://127.0.0.1:9/v1', opener=Connection, clock=lambda: float(next(times)), pause=waits.append)
+        return server, tries, waits
+
+    def test_a_failed_name_lookup_is_tried_again_and_timed_from_the_new_try(self):
+        server, tries, waits = self.server(failures=2)
+        text, first, _, total = server.chat({'model': 'm'})
+        self.assertEqual((text, len(tries), waits, server.retries), ('SAY: hi', 3, [3, 10], 2))
+        self.assertEqual((first, total), (1.0, 2.0))            # the clock starts again with the try that answered
+
+    def test_it_gives_up_after_three_more_tries(self):
+        import socket
+        server, tries, waits = self.server(failures=9)
+        with self.assertRaises(socket.gaierror):
+            server.chat({'model': 'm'})
+        self.assertEqual((len(tries), waits), (4, [3, 10, 30]))
+
+    def test_a_refused_key_is_not_tried_again_but_a_busy_server_is(self):
+        server, tries, waits = self.server(failures=0, status=401)
+        with self.assertRaises(measure.Refused):
+            server.chat({'model': 'm'})
+        self.assertEqual((len(tries), waits), (1, []))
+        server, tries, waits = self.server(failures=0, status=503)
+        with self.assertRaises(measure.Refused):
+            server.speech('m', 'v', 'hello')
+        self.assertEqual((len(tries), waits), (4, [3, 10, 30]))
 
 
 if __name__ == '__main__':

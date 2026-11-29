@@ -314,13 +314,26 @@ def local(host):
     return address.is_loopback or address.is_private or address in ipaddress.ip_network('100.64.0.0/10')
 
 
+AGAIN_AFTER = (3, 10, 30)          # seconds before each new try when the network or a busy server fails for a moment
+AGAIN_STATUS = (429, 500, 502, 503, 504)
+
+
+class Refused(RuntimeError):
+    """The server answered with something other than 200."""
+    def __init__(self, status):
+        super().__init__('the server answered %d' % status)
+        self.status = status
+
+
 class Server:
-    """One OpenAI-style server. `opener` makes the connection (a test passes its own)."""
-    def __init__(self, url, key='', opener=None, clock=time.monotonic):
+    """One OpenAI-style server. `opener` makes the connection (a test passes its own). A request that fails on the network (a name
+    that does not resolve for a moment, a dropped connection, a timeout) or on a busy server (429, 5xx) is tried again up to three times;
+    each try is timed on its own, and the tries are counted in `retries`. Any other answer fails at once."""
+    def __init__(self, url, key='', opener=None, clock=time.monotonic, pause=time.sleep):
         parts = urlsplit(url if '://' in url else 'http://' + url)
         if parts.scheme not in ('http', 'https') or not parts.hostname:
             raise ValueError('that is not an address')
-        self.parts, self.key, self.clock = parts, key, clock
+        self.parts, self.key, self.clock, self.pause, self.retries = parts, key, clock, pause, 0
         self.opener = opener or (lambda: (http.client.HTTPSConnection if parts.scheme == 'https' else http.client.HTTPConnection)(
             parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80), timeout=120))
 
@@ -333,10 +346,31 @@ class Server:
         answer = connection.getresponse()
         if answer.status != 200:
             answer.read()
-            raise RuntimeError('the server answered %d' % answer.status)
+            raise Refused(answer.status)
         return answer
 
+    def _patient(self, attempt, *args):
+        for wait in AGAIN_AFTER + (None,):
+            try:
+                return attempt(*args)
+            except Refused as error:
+                if wait is None or error.status not in AGAIN_STATUS:
+                    raise
+            except (OSError, http.client.HTTPException):
+                if wait is None:
+                    raise
+            self.retries += 1
+            self.pause(wait)
+
     def chat(self, body, started=say_started):
+        """(the text, seconds to the first token, seconds to the moment `started` says the answer itself has begun, seconds in all)."""
+        return self._patient(self._chat, body, started)
+
+    def speech(self, model, voice, text, language=''):
+        """(the WAV, seconds to its first byte, seconds in all)."""
+        return self._patient(self._speech, model, voice, text, language)
+
+    def _chat(self, body, started):
         """(the text, seconds to the first token, seconds to the moment `started` says the answer itself has begun, seconds in all)."""
         began, text, first, begun = self.clock(), '', None, None
         body = {**body, **getattr(self, 'extra', {})}          # --body: fields every request carries (a provider's "do not think")
@@ -360,8 +394,7 @@ class Server:
         total = self.clock() - began
         return text, first, begun if begun is not None else total, total
 
-    def speech(self, model, voice, text, language=''):
-        """(the WAV, seconds to its first byte, seconds in all)."""
+    def _speech(self, model, voice, text, language):
         began = self.clock()
         answer = self._post('/audio/speech', {'model': model, 'voice': voice, 'input': text, 'response_format': 'wav', **({'language': language} if language else {})})
         data = answer.read(1)
@@ -470,6 +503,7 @@ def measure(data, args, model, speech, judge=None, quick=None, say=print):
         result[cut] = line
     report = {'when': time.strftime('%Y-%m-%d %H:%M'), 'model': args.model, 'speech model': args.speech_model, 'judge': (args.judge_model or 'the same model') if judge else None,
               'seconds to the first sound': {name: spread(firsts) for name, firsts in times.items()}, 'ways of cutting': result,
+              'tried again after a network or server failure': sum(getattr(server, 'retries', 0) for server in {id(s): s for s in (model, speech, judge, quick) if s is not None}.values()),
               'rule': 'stage 1 passes with at least %d%% of the pieces keeping their meaning and a usual delay of at most %.0f seconds' % (MEANING_KEPT * 100, USUAL_DELAY)}
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
     (out / 'pieces.md').write_text(review(rows), encoding='utf-8')

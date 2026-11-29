@@ -3104,7 +3104,7 @@ class Realtime(WsHandler):
         return True
 
     async def _cut_in_ask(self, state, request, spare=False):
-        """One request for a cut-in decision: the model's answer read as convo_cut_in.reading, stopped as soon as it says WAIT or LATER."""
+        """One request for a cut-in decision: the model's answer read as convo_cut_in.reading, stopped as soon as it says LISTEN or LATER."""
         cut_in = self._helper('convo_cut_in')
         server = self._server(state)
         slot = (server['slot'] + 1) % server['slots'] if spare and server['kind'] == 'llama.cpp' and server['slots'] > 1 else None
@@ -3114,7 +3114,7 @@ class Realtime(WsHandler):
             async for item in stream:
                 if item.get('type') == 'text.delta':
                     text += item['text']
-                    if cut_in.first_word(text) == 'later' or len(text) > cut_in.WORDS + 40:
+                    if cut_in.first_word(text) == 'later' or len(text) > cut_in.WORDS + 160:      # the words and the reason in brackets
                         break
                 elif item.get('type') in ('tool.proposal', 'error'):
                     break
@@ -3134,7 +3134,7 @@ class Realtime(WsHandler):
         cut_in = self._helper('convo_cut_in')
         try:
             request = {'role': state['config']['roles']['conversation'], 'history': [], 'allow_tools': False,
-                       'transcript': 'Decide as described, now.', 'max_tokens': 160,
+                       'transcript': 'Decide as described, now.', 'max_tokens': 200,
                        'system': VOICE_RULES + '\n' + cut_in.item_instruction(chosen, 'result') + ' Persona data: ' + json.dumps(state['persona'])
                                  + '\nJob status/result data: ' + json.dumps({'status': job['status'], 'task': job['prompt'], 'result': job['result']})
                                  + self._notice_context(state)}
@@ -3191,7 +3191,7 @@ class Realtime(WsHandler):
         try:
             context = state['service'].store.context(session['target'])
             request = self._upkeep_request(state, context, '')
-            request.update(audio=audio, transcript=None, max_tokens=160, system=request['system'] + cut_in.speech_instruction(chosen))
+            request.update(audio=audio, transcript=None, max_tokens=200, system=request['system'] + cut_in.speech_instruction(chosen))
             urgency, words = await self._cut_in_ask(state, request)
             self._mark(candidate['turn'], 'cut_in.read', source='speech', urgency=urgency)
             if not words or not cut_in.allows(chosen, urgency) or self._open_candidate(state) is not candidate:

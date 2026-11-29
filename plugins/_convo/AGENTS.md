@@ -817,8 +817,16 @@
     probe the classifier reads as said to the assistant: after `CHECK_AFTER` seconds, every `CHECK_EVERY` seconds, at most `CHECKS` times
     an utterance; `_cut_in_speech` asks with the request the conversation's own requests begin with and the speech so far as its audio,
     `speech_instruction` after LATE_MARK). Owed answers and a finished plan still wait for a quiet moment. Each item is read once
-    (`cut_in_tried`); the answer is `reading`: only NOW:/SOON: with their colon count, anything else is "later" (never cut in on a
-    doubt); WAIT or LATER ends the request early (`first_word`).
+    (`cut_in_tried`); the answer is `reading`: two lines, `WHY:` (the user's words and what they conflict with, or for a result what
+    it breaks or the task's own "tell me at once"; or exactly NOTHING; never spoken, `why` keeps it for the record), then NOW:/SOON:
+    with their colon, or LISTEN (speech) / LATER (results). Anything else is "later" (never cut in on a doubt): a NOTHING reason, a
+    NOW whose words are only a decision word, WAIT or STOP as the label, a missing colon. LISTEN, LATER or WAIT ends the request
+    early (`first_word`), never while the WHY line is still being written. The words are kept apart from the decision word on purpose:
+    WAIT, the word people cut in with, made a model answer "WAIT: <its cut-in>"; asked for no reason, it waited even for a wrong dose;
+    asked only for "what goes wrong", it found reasons everywhere. Measured (2026-11-29, one quick cloud model, `tests/cut_in_measure.py`
+    over `cut_in_cases*.json`; the fourth set unseen while wording): 88% of the wanted cut-ins on the first check, 4% unwanted on speech
+    (all were time sums the model got wrong), 100% of the urgent results and 8% of the routine ones. A model is measured before its
+    level is trusted; the numbers are this model's, not the wording's.
   - **Delivery** (`_cut_in_deliver`): it holds the floor (`state['task']`, `current_turn`); its audio events carry `cut_in` (added by
     `_send`) and the page holds them until a gap of `PAUSE` seconds in the user's speech or until no utterance is open, at most `HOLD`
     seconds (then NOW plays and SOON is dropped). The page reports `convo.cut_in` started (the words are shown then, not before),

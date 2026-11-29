@@ -29,12 +29,51 @@ class Reading(unittest.TestCase):
         self.assertEqual(cut_in.reading('NOW: Sorry, stop: that deletes your backup. Go on.'), ('now', 'Sorry, stop: that deletes your backup. Go on.'))
         self.assertEqual(cut_in.reading('**SOON:** Quick one: it is done.'), ('soon', 'Quick one: it is done.'))
         self.assertEqual(cut_in.reading('[NOW] - hold on'), ('now', 'hold on'))
-        for answer in ('WAIT', 'wait.', 'LATER', 'Now, about that', 'I think we should wait', 'SOON:', '', None, 'NOW: ' + 'x' * 500):
+        for answer in ('WAIT', 'wait.', 'LATER', 'Now, about that', 'I think we should wait', 'SOON:', '', None, 'NOW: ' + 'x' * 500,
+                       'LISTEN', 'listen.', 'WAIT: 50 ml is far too much.', 'LISTEN: go on', 'NOW (it is too much)'):
             self.assertEqual(cut_in.reading(answer), ('later', ''), answer)
+
+    def test_the_reason_in_brackets_is_read_past_and_kept_for_the_record(self):
+        answer = 'NOW (the dose is ten times too high): Hold on, the dose is five millilitres, not fifty. Go on.'
+        self.assertEqual(cut_in.reading(answer), ('now', 'Hold on, the dose is five millilitres, not fifty. Go on.'))
+        self.assertEqual(cut_in.why(answer), 'the dose is ten times too high')
+        self.assertEqual(cut_in.reading('**SOON** (they asked for it): Quick one, it is done.'), ('soon', 'Quick one, it is done.'))
+        self.assertEqual((cut_in.why('NOW: Hold on.'), cut_in.why('LISTEN')), ('', ''))
 
     def test_a_request_stops_as_soon_as_the_answer_says_wait(self):
         self.assertEqual([cut_in.first_word(text) for text in ('N', 'NOW', 'NOW: So', 'WA', 'WAIT', 'LATER', 'Now,', 'Certainly, here is it')],
                          [None, None, None, None, 'later', 'later', None, 'later'])
+        # LISTEN stops it; NOW with its reason still being written does not, however long the reason is so far
+        self.assertEqual([cut_in.first_word(text) for text in ('LIST', 'LISTEN', 'NOW (', 'NOW (the dose is ten times too hi',
+                                                               'NOW (the dose is ten times too high)', 'NOW (the dose): Hold', 'Nothing to add')],
+                         [None, 'later', None, None, None, None, 'later'])
+
+    def test_the_reason_line_comes_first_is_never_spoken_and_the_line_after_it_decides(self):
+        answer = 'WHY: the dose is ten times too high\nNOW: Hold on, five millilitres, not fifty. Go on.'
+        self.assertEqual((cut_in.reading(answer), cut_in.why(answer)),
+                         (('now', 'Hold on, five millilitres, not fifty. Go on.'), 'the dose is ten times too high'))
+        self.assertEqual(cut_in.reading('**WHY:** they would overdose\n\n**NOW:** Hold on.'), ('now', 'Hold on.'))
+        self.assertEqual(cut_in.reading('WHY: their only copy goes NOW: Hold on, that is your only copy.'), ('now', 'Hold on, that is your only copy.'))
+        for answer in ('WHY: nothing\nLISTEN', 'WHY: nothing', 'WHY: nothing\nLISTEN: go on', 'WHY: their thesis\nSTOP: hold on',
+                       'WHY: their thesis\nWAIT: hold on', 'WHY: routine\nLATER', 'Why do you ask?', 'WHY: now: too much'):
+            self.assertEqual(cut_in.reading(answer), ('later', ''), answer)
+
+    def test_an_answer_that_names_no_reason_or_says_no_in_its_words_never_cuts_in(self):
+        for answer in ('WHY: Nothing wrong if I wait; they are only planning.\nNOW: Hold on, quick check.',
+                       'WHY: none, nothing conflicts yet.\nNOW: Hold on a moment.', 'WHY: NOTHING\nNOW: Sure.',
+                       'WHY: nothing goes wrong if he finishes\nNOW: LISTEN', 'WHY: fifty conflicts with five\nNOW: LISTEN.',
+                       'NOW: **LATER**', 'NOW: wait'):
+            self.assertEqual(cut_in.reading(answer), ('later', ''), answer)
+        self.assertEqual(cut_in.reading('WHY: "nothing after Documents was copied" conflicts with wiping the laptop\nNOW: Hold on, the backup failed.'),
+                         ('now', 'Hold on, the backup failed.'))              # a reason that merely contains the word is a reason
+
+    def test_a_request_goes_on_while_the_reason_is_written_and_stops_at_a_no(self):
+        growing = 'WHY: the dose is ten times too high\nNOW: Hold on'
+        self.assertEqual({cut_in.first_word(growing[:end]) for end in range(1, len(growing) + 1)}, {None})
+        self.assertEqual([cut_in.first_word(text) for text in ('WHY: nothing goes wrong, they are only planning a holiday trip with',
+                                                               'WHY: nothing\nLIS', 'WHY: nothing\nLISTEN', 'WHY: nothing LISTEN',
+                                                               'WHY: x\nSure, here is what I think')],
+                         [None, None, 'later', 'later', 'later'])
 
     def test_the_preference_lets_through_only_its_urgencies(self):
         table = {(level, urgency): cut_in.allows(level, urgency) for level in cut_in.LEVELS for urgency in cut_in.URGENCIES}
@@ -49,6 +88,10 @@ class Reading(unittest.TestCase):
         self.assertNotIn('SOON:', cut_in.speech_instruction('urgent'))
         self.assertIn('SOON:', cut_in.speech_instruction('freely'))
         self.assertNotIn('SOON:', cut_in.item_instruction('urgent', 'result'))
+        self.assertIn('SOON:', cut_in.item_instruction('freely', 'result'))
+        # the word for not cutting in is never one people use to cut in
+        self.assertIn('LISTEN', cut_in.speech_instruction('urgent'))
+        self.assertNotRegex(cut_in.speech_instruction('urgent') + cut_in.item_instruction('urgent', 'result'), r'WAIT')
 
     def test_what_was_not_heard_is_told_to_the_next_reply_without_saying_it_twice(self):
         self.assertIn('It was not said', cut_in.told_later('Hold on.', ''))
