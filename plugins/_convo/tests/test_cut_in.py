@@ -377,6 +377,23 @@ class Review(Loop):
         self.assertIsNone(current)
         self.assertEqual(replies, 1)
 
+    def test_a_cut_in_held_for_a_while_is_timed_from_when_it_began_playing(self):
+        async def scenario(h):
+            h.cut_in_text = {'speech': ['NOW: Hold on, that would delete your only backup. Go on.']}
+            await self.talking(h, seconds=7)
+            turn = self.cut_events(h)[0]['turn_id']
+            await h.advance(4)                                   # the page held it, waiting for a pause
+            await h.cut_in_report(turn, 'started')
+            await h.advance(.3)
+            playing = h.state.get('cut_in') is not None          # still playing: not taken for heard at once
+            await h.cut_in_report(turn, 'yielded', heard='Hold on')
+            await h.advance(.3)
+            return playing, self.marks()
+        playing, marks = self.play(scenario, proposals=[None])
+        self.assertTrue(playing)
+        self.assertIn('cut_in.yielded', marks)
+        self.assertNotIn('cut_in.heard', marks)
+
     def test_going_on_after_a_cut_in_heard_after_they_finished_keeps_what_they_had_said(self):
         async def scenario(h):
             h.cut_in_text = {'speech': ['NOW: Hold on, that would delete your only backup. Go on.']}

@@ -44,8 +44,8 @@ export class CutIn {
             if (heard.onset !== cut.onset) { cut.onset = heard.onset; cut.voicedFrom = 0; }    // they began a new utterance over it
             if ((heard.voiced || 0) - cut.voicedFrom >= YIELD) {
                 cut.state = 'yielded';
+                this.report(cut.turn, 'yielded');                 // first: the server must not take the stopped sound for heard
                 this.stop(cut.turn);
-                this.report(cut.turn, 'yielded');
             }
         }
     }

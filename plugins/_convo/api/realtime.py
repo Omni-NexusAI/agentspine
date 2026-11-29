@@ -3229,12 +3229,14 @@ class Realtime(WsHandler):
                 if not self._current(sid, state, session['epoch']):
                     break
                 if cut['status'] == 'started':
-                    begun = begun or loop.time()
-                    finish = self._heard_by(state)
+                    if begun is None:
+                        # Counted from when the page began playing it (it held it until a pause), not from when it was sent.
+                        begun = loop.time()
+                        length = sum(float(phrase.get('seconds') or 0) for phrase in state['phrases'].values() if phrase.get('turn') == turn)
                     if not any(phrase.get('turn') == turn for phrase in state['phrases'].values()):
                         cut['outcome'].set_result('heard')
                         break
-                    if loop.time() >= min(begun + cut_in.PLAYING_AT_MOST, (finish if finish is not None else begun) + AFTER_REPLY_MARGIN):
+                    if loop.time() >= begun + min(cut_in.PLAYING_AT_MOST, length + AFTER_REPLY_MARGIN):
                         cut['outcome'].set_result('heard')        # its audio would long have ended (as any reply's): not waited for
                         break
                 elif loop.time() > deadline:
@@ -3249,6 +3251,9 @@ class Realtime(WsHandler):
                 heard = text
             elif cut['status'] == 'started':
                 heard = cut.get('heard') or 'only its first words'          # (stopped, or cancelled after it began)
+            if outcome == 'failed':
+                # Stopped from outside: the user's speech over it taken as an interruption (a barge-in), Stop, a new epoch.
+                self._mark(turn, 'cut_in.stopped', urgency=urgency, source=source, started=cut['status'] == 'started')
             for phrase_id in [key for key, phrase in state['phrases'].items() if phrase.get('turn') == turn]:
                 state['phrases'].pop(phrase_id, None)            # stopped or never played: nothing more of it is waited for
             state['cut_in_heard'] = bool(heard)
