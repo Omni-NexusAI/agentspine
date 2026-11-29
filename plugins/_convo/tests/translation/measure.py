@@ -339,6 +339,7 @@ class Server:
     def chat(self, body, started=say_started):
         """(the text, seconds to the first token, seconds to the moment `started` says the answer itself has begun, seconds in all)."""
         began, text, first, begun = self.clock(), '', None, None
+        body = {**body, **getattr(self, 'extra', {})}          # --body: fields every request carries (a provider's "do not think")
         if local(self.parts.hostname):
             body = {**body, 'chat_template_kwargs': {'enable_thinking': False}}       # as Convo asks a server of the user's own
         answer = self._post('/chat/completions', body)
@@ -509,6 +510,7 @@ def arguments(argv=None):
     parser.add_argument('--speak', type=int, default=40, help='translations spoken with each voice, for the time to the first sound')
     parser.add_argument('--out', default='translation-measure')
     parser.add_argument('--allow-remote', action='store_true', help='addresses outside this computer and the local network')
+    parser.add_argument('--body', default='', help='JSON fields added to every request to the conversation model (e.g. {"reasoning": {"enabled": false}})')
     args = parser.parse_args(argv)
     args.pairs = tuple(tuple(pair.split('-', 1)) for pair in args.pairs)
     args.cuts = list(dict.fromkeys(args.cuts)) or list(CUTS)
@@ -532,6 +534,8 @@ def main(argv=None, say=print, server=Server):
             return 2
     key = os.environ.get(args.key_env, '') if args.key_env else ''
     model = server(args.model_url, key)
+    if args.body:
+        model.extra = json.loads(args.body)
     judge = (server(args.judge_url) if args.judge_url else model) if args.judge else None
     report = measure(data, args, model, server(args.speech_url), judge, server(args.quick_url) if args.quick_url else None, say)
     say(json.dumps(report, ensure_ascii=False, indent=1))

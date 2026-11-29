@@ -149,6 +149,7 @@ def arguments(argv=None):
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--out', default='cut-in-measure')
     parser.add_argument('--allow-remote', action='store_true')
+    parser.add_argument('--body', default='', help='JSON fields added to every request to the conversation model (e.g. {"reasoning": {"enabled": false}})')
     return parser.parse_args(argv)
 
 
@@ -167,7 +168,10 @@ def main(argv=None, say=print, server=measure.Server):
             say('%s is outside this computer and the local network; add --allow-remote to use it.' % address)
             return 2
     key = os.environ.get(args.key_env, '') if args.key_env else ''
-    report = run(data, args, server(args.model_url, key), server(args.speech_url), say)
+    model = server(args.model_url, key)
+    if args.body:
+        model.extra = json.loads(args.body)
+    report = run(data, args, model, server(args.speech_url), say)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
