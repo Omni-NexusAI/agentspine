@@ -174,6 +174,9 @@ DEFAULTS = {
     # The panel's Reasoning menu: how much the conversation model thinks before it answers, for a new conversation. "auto" = no
     # thinking unless the model judges a question needs it (the think tool); "off", "low", "medium", "high" = every reply.
     "reasoning_default": "auto",
+    # Whether the assistant may cut in while you are still speaking, for a new conversation (convo_cut_in): "never"; "urgent" = only
+    # what cannot wait (the default); "freely" = also what you would want before you finish. Changed per conversation by voice.
+    "interrupt_default": "urgent",
     # Who writes the plan while planning (convo_plan_writer): "auto" = Agent Zero's main chat model when it runs on your own
     # machines or main_plan_consent allows it, else the conversation model; "main" / "conversation" = always that one.
     "plan_writer": "auto",
@@ -410,6 +413,7 @@ def validate_settings(value):
     if not isinstance(result["project_files"], str) or result["project_files"] not in ("local", "on", "off"):
         raise ContractError("project_files must be one of: local, on, off")
     for key, allowed in (("permission_default", ("ask", "allow")), ("reasoning_default", ("auto", "off", "low", "medium", "high")),
+                         ("interrupt_default", ("never", "urgent", "freely")),
                          ("plan_writer", ("auto", "main", "conversation"))):
         if not isinstance(result[key], str) or result[key] not in allowed:
             raise ContractError(key + " must be one of: " + ", ".join(allowed))

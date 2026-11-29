@@ -11,6 +11,12 @@
   that is done with goes (`planId`), not one asked about a plan that was so already (`planStatus`). Discarding says what the plan was seen to be (`status`). Plan in the Permissions menu begins a new plan (`fresh`); "Go on planning" goes on with the one kept last. The hotkey looks first when nobody was looking (`look`), and its failure is announced. The card opens by itself when planning begins and stays as the user leaves it. A textarea, so the transcript
   stays the panel's only scroller; no `x-model`. A task that waits says so (`jobState`). Planning switched on drops the open question's card.
   The hotkey row stores `planning_hotkey`, beside the table. Tests: `plan-panel.test.mjs`.
+- A cut-in (`cut-in.js`, helpers/convo_cut_in.py): audio events marked `cut_in` are held (`CutIn.offer`) until a gap of `PAUSE` seconds
+  in the user's speech, or no utterance open (read from the capture's own `SpeechBoundary`: chunks, silence, voiced seconds, onset), at
+  most `HOLD` seconds (NOW then plays, SOON is dropped), and played in order through the same path as any reply (`playAudio`). While one
+  plays, `YIELD` seconds of the user's voice stop it (`audio.interrupt()`); their voice before it began does not count. `convo.cut_in`
+  reports started / yielded / dropped; `cut_in.over` clears it. Checked every 50 ms only while one is held or playing. The draft shows
+  its words only once it started (the server sends them then). Tests: `cut-in.test.mjs`.
 - The Reasoning and Permissions menus (`main.html` `.convo-modes` on the chat-name line; never in the orb's icon row): Agent Zero's model-menu
   look (`btn-icon-action`, borderless, icon + label + chevron; a dropdown with `role="menu"` and `menuitemradio` items), one open at a time
   (`menu`), Escape and a click outside close it and the focus goes back to its button; no scroller of their own. `modes` comes with every

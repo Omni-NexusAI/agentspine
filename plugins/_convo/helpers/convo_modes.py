@@ -182,7 +182,7 @@ def ask_words(name, args, plan=None):
 
 
 # change_setting's settings that only change how the conversation goes on (this page's microphone, voice and camera), not anything saved.
-CONVERSATION_SETTINGS = frozenset({'microphone', 'voice', 'camera', 'reasoning'})
+CONVERSATION_SETTINGS = frozenset({'microphone', 'voice', 'camera', 'reasoning', 'interrupt'})
 
 
 async def decide(rt, state, session, turn, name, args, how, *, conversing, followup=False, granted=False, decision=None, audio=None,

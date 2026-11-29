@@ -33,6 +33,7 @@ async function fixture(t, {respond} = {}) {
         './hotkeys.js':await import('../webui/hotkeys.js'),
         './sound-setup.js':await import('../webui/sound-setup.js'),
         './plain-text.js':await import('../webui/plain-text.js'),
+        './cut-in.js':await import('../webui/cut-in.js'),
         '/plugins/_whisper_stt/webui/whisper-stt-store.js':{store:{initRuntime:async()=>{},getSelectedDevice:()=>({})}},
     };
     const modules=new Map();

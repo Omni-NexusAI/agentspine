@@ -173,6 +173,12 @@ def is_said(payload):
     return str(payload.get('system') or '') == convo_voice_tools.SAID
 
 
+def is_cut_in(payload):
+    """Whether a request asks whether to cut in while the user speaks (convo_cut_in: a result read, or their speech heard)."""
+    from plugins._convo.helpers import convo_cut_in
+    return convo_cut_in.ASKED in str(payload.get('system') or '')
+
+
 def is_belongs(payload):
     """Whether a request is the check whether speech taken for talk to someone else goes on with the conversation
     (convo_voice_tools.belongs)."""
@@ -316,6 +322,18 @@ class ScriptedSidecar:
             yield {'type': 'text.delta', 'text': self.h.owed_text}
             yield {'type': 'answer.done'}
             return
+        if is_cut_in(payload):
+            self.h.cut_in_reads.append(copy.deepcopy(payload))
+            kind = 'speech' if payload.get('audio') else 'result'
+            text = self.h.cut_in_text
+            if isinstance(text, dict):
+                text = text.get(kind, 'WAIT')
+            if isinstance(text, list):
+                text = text.pop(0) if text else 'WAIT'
+            await asyncio.sleep(self.h.cut_in_delay)
+            yield {'type': 'text.delta', 'text': text}
+            yield {'type': 'answer.done'}
+            return
         if is_belongs(payload):
             self.calls.append('belongs')
             self.h.weighed.append(copy.deepcopy(payload))
@@ -447,6 +465,9 @@ class Harness:
         self.resumed = None                           # the model's pass that carries a cut-off reply on: [(text, delay), ...]
         self.still, self.still_read = 'YES', []       # whether an owed answer is still wanted (convo_voice_tools.still_wanted)
         self.owed_answers, self.owed_text = [], 'About your earlier question: it is sunny.'   # the owed answer's request and text
+        # Whether to cut in while the user speaks (is_cut_in): what the model answers (a text, a list used in turn, or a dict by what is
+        # read: 'speech' / 'result'), how long it takes, and the requests (kept apart from the replies).
+        self.cut_in_text, self.cut_in_delay, self.cut_in_reads = 'WAIT', .3, []
         self.timeline, self.dispatches, self.answers, self.spoken, self.arrivals = [], [], [], [], []
         self.truth = dict(truth or {}); self.dummy = None
         self.host = RecordingHost()
@@ -538,6 +559,10 @@ class Harness:
 
     async def playback(self, turn, phrase, status='completed'):
         return await self.handler.process('convo.playback', {**self.ids(), 'turn_id': turn, 'phrase_id': phrase, 'status': status}, 'browser')
+
+    async def cut_in_report(self, turn, status, **fields):
+        """The page about a cut-in it held (webui/cut-in.js): 'started' at a pause, 'yielded', 'dropped'."""
+        return await self.handler.process('convo.cut_in', {**self.ids(), 'turn_id': turn, 'status': status, **fields}, 'browser')
 
     def start_reply(self):
         """A reply already in flight that never finishes (like the existing candidate tests)."""

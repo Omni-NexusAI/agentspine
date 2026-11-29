@@ -222,14 +222,16 @@ CATALOG = {
                        "(microphone: off mutes it; once muted, the user unmutes with the button), silence or restore your spoken "
                        "voice while your replies still appear as text (voice), start or stop sharing the camera (camera), how "
                        "much you think before answering (reasoning: auto, off, low, medium or high; for think harder or answer faster), "
+                       "whether you may cut in while the user is still speaking (interrupt: never, urgent for only what cannot wait, "
+                       "or freely; for don't interrupt me or feel free to jump in), "
                        "how long your answers are (answer_length: concise, balanced or detailed), how often task progress is spoken "
                        "(spoken_updates: completion, milestones or frequent), and the developer options (developer_mode, "
                        "diagnostic_events, rejected_replies). Nothing else can be changed by voice: for anything else, open the "
                        "voice settings for the user instead.",
-        'primary': 'setting', 'arguments': {'setting': _choice('Which setting.', ('microphone', 'voice', 'camera', 'reasoning', 'answer_length',
+        'primary': 'setting', 'arguments': {'setting': _choice('Which setting.', ('microphone', 'voice', 'camera', 'reasoning', 'interrupt', 'answer_length',
                                                                                    'spoken_updates', 'developer_mode',
                                                                                    'diagnostic_events', 'rejected_replies')),
-                                            'value': _text('on or off; for reasoning, answer_length and spoken_updates one of their values.', limit=40)}},
+                                            'value': _text('on or off; for reasoning, interrupt, answer_length and spoken_updates one of their values.', limit=40)}},
     'listen_back': {
         'group': 'senses', 'kind': 'read', 'small': False, 'label': 'listening back', 'activity': 'Listening again…',
         'description': "Hear again the last few things the microphone picked up (the user's recent speech and the sounds around "

@@ -1038,9 +1038,10 @@ class SettingsByVoice(Loop):
 
     def test_only_the_listed_settings_exist_and_it_is_work_that_needs_the_users_request(self):
         self.assertEqual(list(tools.CATALOG['change_setting']['arguments']['setting']['enum']),
-                         ['microphone', 'voice', 'camera', 'reasoning', 'answer_length', 'spoken_updates', 'developer_mode', 'diagnostic_events', 'rejected_replies'])
-        # reasoning is kept with the conversation (convo_voice_modes), like the Reasoning menu; its permission mode is never changed by voice.
-        self.assertEqual(set(voice_tools.SAVED_SETTINGS) | set(voice_tools.SESSION_SETTINGS) | set(voice_tools.REASONING_WORDS and ('reasoning',)),
+                         ['microphone', 'voice', 'camera', 'reasoning', 'interrupt', 'answer_length', 'spoken_updates', 'developer_mode', 'diagnostic_events', 'rejected_replies'])
+        # reasoning and cutting in are kept with the conversation (convo_voice_modes), like the Reasoning menu; its permission mode is
+        # never changed by voice.
+        self.assertEqual(set(voice_tools.SAVED_SETTINGS) | set(voice_tools.SESSION_SETTINGS) | {'reasoning', 'interrupt'},
                          set(tools.CATALOG['change_setting']['arguments']['setting']['enum']))
         for path, _ in voice_tools.SAVED_SETTINGS.values():                       # never a permission, a consent, a key, an address or a model
             self.assertIn(path, ('response_detail', 'spoken_updates', 'developer_mode', 'show_diagnostic_events', 'show_rejected_responses'))
@@ -1508,8 +1509,9 @@ class TimersAloud(Loop):
             await h.advance(22)                                                       # it never became a turn: its time is up after 20 s
             await h.settle()
             return speaking, len(h.answers), voice_tools.untold(h.service)
+        # (Never cutting in: what may cut in, and when, is test_cut_in.)
         speaking, passes, untold = self.play(scenario, default={'speech': 'silent', 'action': 'none', 'confidence': .5}, proposals=[],
-                                             model_deltas=[('Your tea timer has gone off.', .1)])
+                                             model_deltas=[('Your tea timer has gone off.', .1)], config={'interrupt_default': 'never'})
         self.assertEqual(speaking, (0, 1))
         self.assertEqual((passes, untold), (1, []))
 

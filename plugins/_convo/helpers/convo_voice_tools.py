@@ -808,6 +808,9 @@ def switch(value):
 
 REASONING_WORDS = {'auto': 'Auto: you think only when a question needs it', 'off': 'off: you answer at once, without thinking first',
                    'low': 'low', 'medium': 'medium', 'high': 'high'}
+INTERRUPT_WORDS = {'never': 'never: you always wait until the user has finished',
+                   'urgent': 'only for what cannot wait: you cut in at their next pause only for that',
+                   'freely': 'freely: you may also cut in with what they would want before they finish'}
 
 
 async def _setting(rt, sid, state, session, turn, args):
@@ -829,6 +832,19 @@ async def _setting(rt, sid, state, session, turn, args):
         if level in ('low', 'medium', 'high') and offer['measured'] and not offer['can']:
             return True, 'Reasoning is set to %s, but this conversation model does not think before answering, so nothing changes.' % level
         return True, 'Reasoning is now %s, from your next answer on.' % REASONING_WORDS[level]
+    if name == 'interrupt':
+        level = _named(value, tuple(INTERRUPT_WORDS))
+        if not level:
+            return False, 'it must be one of: never, urgent, freely'
+        try:
+            rt._modes_store(state).set(session['target'], state['config'], interrupt=level)
+        except Exception:
+            return False, 'it could not be kept'
+        try:
+            await rt._send(sid, state, session, turn, 'modes.changed', interrupt=level)
+        except Exception:
+            pass
+        return True, 'Cutting in while the user speaks is now %s, for this conversation.' % INTERRUPT_WORDS[level]
     if name in SESSION_SETTINGS:
         wanted = switch(value)
         if wanted is None:

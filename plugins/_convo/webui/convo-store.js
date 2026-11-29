@@ -3,6 +3,7 @@ import { callJsonApi } from '/js/api.js';
 import { createNamespacedClient } from '/js/websocket.js';
 import { getCurrentContextId, getCurrentContext, openModal } from '/js/shortcuts.js';
 import { AudioSession } from './audio.js';
+import { CutIn } from './cut-in.js';
 import { ACTIVE_JOB, GLOBAL_SCOPE, PAGE, captureAnchor, deriveTimings, changeState, describeEvent, foldTurns, markTurn, mergeEvents, nearBottom, planState, restoreAnchor, summarizeTimings, toBottom, wrapTab } from './view-helpers.js';
 import { announce, cueFor, emitCue, orbView, releaseOrb, syncOrb } from './orb.js';
 import { bindOrbGesture, continuousDraft, dictationEndNote } from './dictation.js';
@@ -12,6 +13,14 @@ import { bindHotkeys } from './hotkeys.js';
 
 // Non-reactive owned resources: Alpine must not proxy AudioNodes or Socket.IO.
 let client = null, audio = null, generation = 0;
+let cutIn = null, cutInTimer = null;          // a cut-in held until the user pauses (cut-in.js)
+// Its timing is checked every 50 ms, only while one is held or playing.
+function cutInTick() {
+    clearTimeout(cutInTimer); cutInTimer = null;
+    if (!cutIn?.current) return;
+    cutIn.tick();
+    if (cutIn?.current) cutInTimer = setTimeout(cutInTick, 50);
+}
 let candidateCapture = null, candidatePending = null, candidateSending = false;
 const candidates = new Map();
 let nativePromise = null, nativeBinding = null, dictationPromise = null, dictationHeld = false, dictationEnding = null, dictationWasVoice = false, lastDictationLabel = '', dictationBuffer = null, bufferSettling = null;
@@ -1456,6 +1465,46 @@ export const store = createStore('convo', {
             });
             // A dropped connection (a phone's sleep, a network change) is not the end: the page re-attaches to the same conversation.
             ownedClient.onDisconnect(() => { if (client === ownedClient) void this.reattach(ownedClient); });
+            // A reply's audio event played: at once, or (a cut-in) once the user paused.
+            const playAudio = event => {
+                if (event.type === 'audio.begin' || event.type === 'audio.phrase') replyWorks(typeof event.turn_id === 'string' ? event.turn_id : '');
+                if (event.type === 'audio.begin') {
+                    if (this.policyHold && !undecided('')) hold(false, true);   // a new reply is never born ducked by a decision that already ended
+                    this.state = 'speaking'; updateOrb(); mark(event.turn_id, 'audio_event');
+                    const acknowledge = status => {
+                        if (status === 'started') { mark(event.turn_id, 'source_start'); playbackRecovered(event.turn_id); }
+                        if (client === ownedClient && event.session_id === this.session?.id && event.epoch === this.session?.epoch)
+                            void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status }).catch(error => acknowledgeFailed(error, event.turn_id));
+                    };
+                    audio?.pcmBegin(event, () => acknowledge('completed'), () => acknowledge('started'));
+                }
+                if (event.type === 'audio.chunk') audio?.pcmChunk(event);
+                if (event.type === 'audio.end') audio?.pcmEnd(event);
+                if (event.type === 'audio.abort') audio?.pcmAbort(event);
+                if (event.type === 'audio.phrase') {
+                    if (this.policyHold && !undecided('')) hold(false, true);
+                    this.state = 'speaking'; updateOrb(); mark(event.turn_id, 'audio_event');
+                    audio?.enqueue(event.audio, () => {
+                        if (event.epoch === this.session?.epoch) void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status: 'completed' }).catch(error => acknowledgeFailed(error, event.turn_id));
+                    }, () => {
+                        mark(event.turn_id, 'source_start'); playbackRecovered(event.turn_id);
+                        if (event.epoch === this.session?.epoch) void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status: 'started' }).catch(error => acknowledgeFailed(error, event.turn_id));
+                    }, event.phrase_id);
+                }
+            };
+            cutIn?.over(); clearTimeout(cutInTimer); cutInTimer = null;
+            cutIn = new CutIn({
+                play: event => { if (client === ownedClient && event.session_id === this.session?.id && event.epoch === this.session?.epoch) playAudio(event); },
+                stop: () => audio?.interrupt(),
+                report: (turn, status) => {
+                    if (client === ownedClient && this.session) void request('cut_in', { ...identity(), turn_id: turn, status }).catch(() => {});
+                },
+                // What the microphone hears now: an utterance open (anything of it captured), the silence at its end, its voiced seconds.
+                speaking: () => {
+                    const boundary = audio?.boundary;
+                    return boundary ? { open: boundary.chunks.length > 0, silence: boundary.silence, voiced: boundary.speech, onset: boundary.onsetAt } : { open: false };
+                },
+            });
             await ownedClient.on('convo.event', envelope => {
                 const event = envelope.data;
                 if (client === ownedClient && this.session && event?.session_id === this.session.id && event.type === 'candidate.admitted') {
@@ -1531,7 +1580,10 @@ export const store = createStore('convo', {
                 if (event.type === 'state' || event.type === 'text.delta' || event.type === 'error') { this.loading = ''; this.activity = ''; }
                 if (event.type === 'state') { this.state = event.state; lastActivity = Date.now(); updateOrb(); }
                 if (event.type === 'error') { if (audio?.pcm?.size) audio.interrupt(); failTurn(new Error(event.message), event.turn_id); }
-                if (event.type === 'text.delta' || event.type === 'audio.begin' || event.type === 'audio.phrase') replyWorks(typeof event.turn_id === 'string' ? event.turn_id : '');
+                if (event.type === 'cut_in.over') { cutIn?.over(String(event.turn_id || '')); return; }
+                // A cut-in's audio (the assistant taking the floor while the user still speaks) waits for a pause (cut-in.js).
+                if (cutIn?.offer(event)) { cutInTick(); return; }
+                if (event.type === 'text.delta') replyWorks(typeof event.turn_id === 'string' ? event.turn_id : '');
                 if (event.type === 'text.delta') {
                     // The draft follows one turn; once that turn's words are in the history, the history shows them instead.
                     const turn = typeof event.turn_id === 'string' ? event.turn_id : '';
@@ -1541,29 +1593,7 @@ export const store = createStore('convo', {
                     }
                     updateOrb();
                 }
-                if (event.type === 'audio.begin') {
-                    if (this.policyHold && !undecided('')) hold(false, true);   // a new reply is never born ducked by a decision that already ended
-                    this.state = 'speaking'; updateOrb(); mark(event.turn_id, 'audio_event');
-                    const acknowledge = status => {
-                        if (status === 'started') { mark(event.turn_id, 'source_start'); playbackRecovered(event.turn_id); }
-                        if (client === ownedClient && event.session_id === this.session?.id && event.epoch === this.session?.epoch)
-                            void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status }).catch(error => acknowledgeFailed(error, event.turn_id));
-                    };
-                    audio?.pcmBegin(event, () => acknowledge('completed'), () => acknowledge('started'));
-                }
-                if (event.type === 'audio.chunk') audio?.pcmChunk(event);
-                if (event.type === 'audio.end') audio?.pcmEnd(event);
-                if (event.type === 'audio.abort') audio?.pcmAbort(event);
-                if (event.type === 'audio.phrase') {
-                    if (this.policyHold && !undecided('')) hold(false, true);
-                    this.state = 'speaking'; updateOrb(); mark(event.turn_id, 'audio_event');
-                    audio?.enqueue(event.audio, () => {
-                        if (event.epoch === this.session?.epoch) void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status: 'completed' }).catch(error => acknowledgeFailed(error, event.turn_id));
-                    }, () => {
-                        mark(event.turn_id, 'source_start'); playbackRecovered(event.turn_id);
-                        if (event.epoch === this.session?.epoch) void request('playback', { ...identity(), turn_id: event.turn_id, phrase_id: event.phrase_id, status: 'started' }).catch(error => acknowledgeFailed(error, event.turn_id));
-                    }, event.phrase_id);
-                }
+                playAudio(event);
                 if (event.type === 'job.queued' && event.job_id && typeof event.chat === 'string' && event.chat) {   // which chat the task went to
                     jobChats.set(String(event.job_id), event.chat.slice(0, 80));
                     while (jobChats.size > 64) jobChats.delete(jobChats.keys().next().value);
@@ -1625,6 +1655,7 @@ export const store = createStore('convo', {
         const current = this.session, socket = client;
         try { if (audio?.echoSnapshot?.()) echoByMode.set(audioMode.mode, audio.echoSnapshot()); } catch {}   // the room is learned once per mode
         this.session = null; client = null; audio?.close(); audio = null; this.draft = '';
+        cutIn?.over(); cutIn = null; clearTimeout(cutInTimer); cutInTimer = null;
         if (current && socket) await request('stop', { session_id: current.id }, socket).catch(() => {});
         socket?.disconnect();
         updateOrb();

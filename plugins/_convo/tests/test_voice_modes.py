@@ -40,13 +40,13 @@ class Kept(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_a_conversation_follows_settings_until_it_chooses_and_each_keeps_its_own(self):
-        self.assertEqual(self.kept.get('a', {}), {'permission': 'ask', 'reasoning': 'auto', 'chosen': False})
+        self.assertEqual(self.kept.get('a', {}), {'permission': 'ask', 'reasoning': 'auto', 'interrupt': 'urgent', 'chosen': False})
         self.assertEqual(self.kept.get('a', {'permission_default': 'allow', 'reasoning_default': 'off'}),
-                         {'permission': 'allow', 'reasoning': 'off', 'chosen': False})
+                         {'permission': 'allow', 'reasoning': 'off', 'interrupt': 'urgent', 'chosen': False})
         self.kept.set('a', {}, reasoning='high')
-        self.assertEqual(self.kept.get('a', {'permission_default': 'allow'}), {'permission': 'allow', 'reasoning': 'high', 'chosen': True})
+        self.assertEqual(self.kept.get('a', {'permission_default': 'allow'}), {'permission': 'allow', 'reasoning': 'high', 'interrupt': 'urgent', 'chosen': True})
         self.kept.set('a', {}, permission='allow')
-        self.assertEqual(self.kept.get('a', {}), {'permission': 'allow', 'reasoning': 'high', 'chosen': True})
+        self.assertEqual(self.kept.get('a', {}), {'permission': 'allow', 'reasoning': 'high', 'interrupt': 'urgent', 'chosen': True})
         self.assertEqual(self.kept.get('b', {})['chosen'], False)                     # another chat keeps its own
         self.assertIs(voice_modes.of(self.store), self.kept)
 

@@ -107,6 +107,7 @@ export const defaults = {
   "project_files": "local",
   "permission_default": "ask",
   "reasoning_default": "auto",
+  "interrupt_default": "urgent",
   "plan_writer": "auto",
   "main_plan_consent": false,
   "policy_gate": {
