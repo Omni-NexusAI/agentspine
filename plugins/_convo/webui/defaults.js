@@ -110,6 +110,7 @@ export const defaults = {
   "interrupt_default": "urgent",
   "plan_writer": "auto",
   "main_plan_consent": false,
+  "translation_consent": false,
   "policy_gate": {
     "respond_min": 0.3,
     "ambient_respond_min": 0.9,

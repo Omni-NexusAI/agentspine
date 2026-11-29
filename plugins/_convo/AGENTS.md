@@ -830,6 +830,20 @@
     `reply_after`); what they add takes it over and is answered with it (`left_over`). A reading under way when the user finishes is
     cancelled (the reply answers them). Not built: a cut-in in the middle of a reply of Convo's own, and the omni modes' own timing
     (the same level is meant to cap them).
+- Live translation, stage 2: captions (`helpers/convo_interpreter.py`, 2026-11-29; VOICE_AGENT_MODES.md). Started by voice (the
+  `translate` tool, kind `quick`, group `interface`: two languages, the user's first; one alone means the user's own and that one;
+  unclear ones are asked about, never guessed) or from the page (`convo.interpret` start with `mine` / `theirs`); it begins at the next
+  quiet moment (`interpret_pending`, the watcher's `_interpret_start`), never in ambient or name listening, only with a conversation
+  model that takes audio, and with one outside the user's machines and network only after `translation_consent` (other people's
+  speech would go there). While on, `_interpret` holds the floor (`state['task']`: notices, timers, cut-ins and upkeep wait),
+  `convo.candidate` / `convo.probe` are refused (`interpreting`), and the page sends `convo.piece` (cut by `SpeechBoundary` at
+  `PIECE_PAUSE` once a piece has `PIECE_MIN` seconds, at `PIECE_MAX` whatever comes, no probes). Each piece (or the pieces that waited,
+  joined, at most `JOIN_AT_MOST`) is one request to the conversation model with no history and no tools: the measured instructions
+  (`system_text`, kept identical to tests/translation/measure.py by a test) and the last `CONTEXT_PIECES` as text after LATE_MARK, the
+  piece as its audio; its three lines are `parse`d and sent as `interpret.piece` (`seq`, language, heard, say, seconds, joined). Nothing
+  of it is stored; captions live in the page's memory and go when voice stops. Stop (`convo.interpret` stop, the panel's button, Stop,
+  any cancel) ends it and the conversation is as before. Not built yet: speaking the translation (stage 3), speaking over people
+  where the echo check allows, two outputs, by name and by itself, the cloud interpreter.
 - An occasional acknowledgement (`COURTESY*`, `Realtime._courtesy_due`): a finished turn of at most `COURTESY_SECONDS` of speech that the classifier took for an acknowledgement is admitted (`reason: 'courtesy'`) when the last thing the user heard was a reply of at least `COURTESY_WORDS` words, or a finished task's result, to its end, and the last such opportunity was `COURTESY_PAUSE` seconds ago and not the turn before. The reply's late part then carries `COURTESY`: the model may say a few words in character or write [SILENT]. Otherwise an acknowledgement stays unanswered as before.
 - Settings by voice (`change_setting`, kind `work`: the user's own request, or their yes; `convo_voice_tools._setting`): a fixed subset and nothing else. For this conversation, done by the page (`ui.setting` → `convo.ui_result`): `microphone`, `voice` (the assistant's voice silent: `store.setVoiceMuted`, a gain after everything that listens to the output, so heard-tracking is unchanged) and `camera`. Saved through `convo_setup.patch` with the session's value as its base, and followed by this conversation at once: `answer_length` (`response_detail`), `spoken_updates`, `developer_mode`, `diagnostic_events`, `rejected_replies`. Never by voice: what the voice agent may do, consents, keys, addresses, providers, models, the speech gate.
 - Chats follow you: in a chat's own conversation the page sends `convo.work` when another chat is opened (as it always did across chats). The conversation, its memory and its audio stay with the chat it started in; `Realtime._work` then names the open chat, `convo_voice_tools.place` hands tasks to it, and the reply is told so for that turn. There is no "Use selected chat" button any more (`canRetarget` is always false; `convo.retarget` still exists). Settings → Advanced has one switch, "Keep one voice conversation for all chats" (`conversation_scope`), and shows the task place (`task_chat`) only with it on.

@@ -652,6 +652,33 @@ class Realtime(WsHandler):
             if data.get('epoch') == session['epoch']:
                 state['speech_started'] = asyncio.get_running_loop().time()
             return {'ok': True}
+        if event == 'convo.interpret':
+            # The panel: start translating between two languages (at the next quiet moment), or stop.
+            if data.get('epoch') != session['epoch']:
+                return {'ok': False, 'stale': True}
+            if data.get('action') == 'stop':
+                state.pop('interpret_pending', None)
+                return {'ok': True, 'stopped': await self._interpret_stop(sid, state, session)}
+            if data.get('action') != 'start':
+                raise ValueError('Unknown translation request')
+            helper = self._helper('convo_interpreter')
+            mine, theirs = helper.language(data.get('mine')), helper.language(data.get('theirs'))
+            if not mine or not theirs or mine == theirs:
+                return {'ok': False, 'message': 'Choose two different languages to translate between.'}
+            if state.get('interpreter') is not None:
+                return {'ok': False, 'message': 'Live translation is already on.'}
+            refusal = self._interpret_ask(state, mine, theirs)
+            return {'ok': not refusal, **({'message': refusal} if refusal else {'pending': True})}
+        if event == 'convo.piece':
+            # A piece of speech while translating (cut by the page at a tiny pause): memory only, translated in order.
+            interpreter = state.get('interpreter')
+            audio = data.get('audio')
+            if data.get('epoch') != session['epoch'] or interpreter is None:
+                return {'ok': False, 'stale': True}
+            if not (isinstance(audio, str) and 0 < len(audio) <= 4 * 1024 * 1024):
+                raise ValueError('Provide a bounded audio piece')
+            interpreter.add(audio)
+            return {'ok': True}
         if event == 'convo.cut_in':
             # The page about a cut-in it held (webui/cut-in.js): it started at a pause, or it was stopped because the user kept talking
             # ('yielded'), or no pause came in time ('dropped').
@@ -780,6 +807,8 @@ class Realtime(WsHandler):
             self._mark(turn, 'candidate.cancelled')
             self._compact(sid, state, session)
             return {'ok': True, 'cancelled': True}
+        if event in {'convo.candidate', 'convo.probe'} and state.get('interpreter') is not None:
+            return {'ok': False, 'interpreting': True}          # while translating, speech goes to the interpreter (convo.piece)
         if event in {'convo.candidate', 'convo.probe'}:
             return await self._candidate(sid, state, session, turn, data, m)
         if event == "convo.playback":
@@ -2862,6 +2891,9 @@ class Realtime(WsHandler):
                 if any(now - float(phrase.get('sent') or now) < float(phrase.get('seconds') or 0) + 15.0 for phrase in list(state.get('phrases', {}).values())):
                     continue
                 state['quiet_since'] = state.get('quiet_since') or now
+                if state.get('interpret_pending') and state.get('interpreter') is None:
+                    await self._interpret_start(sid, state, state['session'])
+                    continue
                 due = voice_tools.untold(state['service'])
                 if self.connections.get(sid) is not state:
                     continue
@@ -2887,6 +2919,90 @@ class Realtime(WsHandler):
                 raise
             except Exception:
                 continue
+
+    # ---- live translation (convo_interpreter) ------------------------------------------------------------------------------------
+    def _interpret_refusal(self, state):
+        """Why translation cannot start in this conversation now, or ''."""
+        config = state['config']
+        if state.get('mode') != 'active':
+            return 'Live translation runs only in a conversation you started.'
+        if not config['roles']['conversation'].get('capabilities', {}).get('audio_input'):
+            return 'Live translation needs a conversation model that takes audio.'
+        if not self._local_model(state) and not config.get('translation_consent'):
+            return ("Live translation would send other people's speech to a conversation model outside your network: allow it in "
+                    "Convo's settings (Conversation, live translation) first.")
+        return ''
+
+    def _interpret_ask(self, state, mine, theirs):
+        """Translation between these two languages is to start at the next quiet moment (the watcher starts it): '' or why it cannot."""
+        refusal = self._interpret_refusal(state)
+        if refusal:
+            return refusal
+        state['interpret_pending'] = (mine, theirs)
+        return ''
+
+    async def _interpret_start(self, sid, state, session):
+        mine, theirs = state.pop('interpret_pending')
+        helper = self._helper('convo_interpreter')
+        refusal = self._interpret_refusal(state)
+        if refusal:
+            await self._send(sid, state, session, '', 'interpret.state', on=False, message=refusal)
+            return
+        interpreter = state['interpreter'] = helper.Interpreter(mine, theirs, join=self._helper('convo_continuation').whole)
+        self._stop_upkeep(state, session)
+        state['task'] = asyncio.create_task(self._interpret(sid, state, session, interpreter))
+        self._mark('', 'interpret.start')
+        await self._send(sid, state, session, '', 'interpret.state', on=True, mine=mine, theirs=theirs)
+
+    async def _interpret(self, sid, state, session, interpreter):
+        """While translation is on: each piece (or the pieces waiting, joined) to the conversation model, its three lines read
+        (convo_interpreter.parse) and shown as a caption. Holds the floor (state['task']): notices, timers, cut-ins and upkeep wait."""
+        helper = self._helper('convo_interpreter')
+        loop = asyncio.get_running_loop()
+        failures = 0
+        try:
+            while state.get('interpreter') is interpreter and self._current(sid, state, session['epoch']):
+                audio, count = await interpreter.next()
+                request = {'role': state['config']['roles']['conversation'], 'history': [], 'allow_tools': False, 'audio': audio,
+                           'transcript': None, 'max_tokens': 400, 'system': interpreter.request_system(LATE_MARK)}
+                began, text = loop.time(), ''
+                try:
+                    async for item in state['sidecar'].answer(self._pinned(state, request)):
+                        if item.get('type') == 'text.delta':
+                            text += item['text']
+                        if item.get('type') in ('tool.proposal', 'error') or len(text) > 2000:
+                            break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    failures += 1
+                    self._mark('', 'interpret.error', error=type(error).__name__)
+                    if failures >= 3:
+                        await self._send(sid, state, session, '', 'interpret.state', on=False, message='Live translation stopped: the conversation model did not answer.')
+                        return
+                    continue
+                failures = 0
+                piece = interpreter.keep({**helper.parse(text), 'seconds': round(loop.time() - began, 2), 'joined': count})
+                self._mark('', 'interpret.piece', seconds=piece['seconds'], joined=count)
+                await self._send(sid, state, session, '', 'interpret.piece', **piece)
+        finally:
+            if state.get('interpreter') is interpreter:
+                state['interpreter'] = None
+                try:
+                    await self._send(sid, state, session, '', 'interpret.state', on=False)
+                except Exception:
+                    pass
+
+    async def _interpret_stop(self, sid, state, session):
+        interpreter, task = state.get('interpreter'), state.get('task')
+        if interpreter is None:
+            return False
+        state['interpreter'] = None
+        if task is not None and not task.done():
+            task.cancel()
+        self._mark('', 'interpret.stop')
+        await self._send(sid, state, session, '', 'interpret.state', on=False)
+        return True
 
     # ---- cutting in while the user speaks (convo_cut_in) ----------------------------------------------------------------------
     def _cut_in_level(self, state, session=None):

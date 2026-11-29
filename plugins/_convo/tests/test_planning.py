@@ -596,7 +596,8 @@ class Floor(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     ARGUMENTS = {'remember': {'text': 'x'}, 'delegate_task': {'task': 'x'}, 'steer_task': {'change': 'x'}, 'cancel_task': {}, 'set_timer': {'minutes': 5},
-                 'open': {'what': 'settings'}, 'voice_speed': {'speed': 'slower'}, 'change_setting': {'setting': 'microphone', 'value': 'off'}}
+                 'open': {'what': 'settings'}, 'translate': {'languages': 'English and Spanish'}, 'voice_speed': {'speed': 'slower'},
+                 'change_setting': {'setting': 'microphone', 'value': 'off'}}
     CALLS = [(name, args) for name, args in ARGUMENTS.items()] + [
         ('voice_mode', {'mode': 'conversation'}), ('voice_mode', {'mode': 'conversation', 'plan': 'keep'}), ('voice_mode', {'mode': 'conversation', 'plan': 'finish'}),
         ('voice_mode', {'mode': 'conversation', 'plan': 'hand_over'}), ('voice_mode', {'mode': 'planning'}), ('voice_mode', {'mode': 'planning', 'plan': 'new'}),

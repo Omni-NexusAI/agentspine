@@ -181,6 +181,7 @@ DEFAULTS = {
     # machines or main_plan_consent allows it, else the conversation model; "main" / "conversation" = always that one.
     "plan_writer": "auto",
     "main_plan_consent": False,      # consent for a main chat model outside your network to receive the planning conversation
+    "translation_consent": False,    # consent for a conversation model outside your network to hear other people's speech (convo_interpreter)
     # Who writes the summary chapters (convo_summarizer): "conversation" (the conversation model, from its own cached start) or
     # "utility" (Agent Zero's utility model: only when it runs on your own machines, or with utility_summary_consent).
     "summary_writer": "conversation",
@@ -419,6 +420,8 @@ def validate_settings(value):
             raise ContractError(key + " must be one of: " + ", ".join(allowed))
     if type(result["main_plan_consent"]) is not bool:
         raise ContractError("main_plan_consent must be boolean")
+    if type(result["translation_consent"]) is not bool:
+        raise ContractError("translation_consent must be boolean")
     if not isinstance(result["summary_writer"], str) or result["summary_writer"] not in ("conversation", "utility"):
         raise ContractError("summary_writer must be one of: conversation, utility")
     if type(result["utility_summary_consent"]) is not bool:

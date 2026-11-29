@@ -87,6 +87,16 @@ install();
       <ul class="convo-plan-list" id="convo-earlier" x-show="$store.convo.planEarlierOpen && $store.convo.planEarlier.length" aria-label="Plans kept earlier"><template x-for="item in $store.convo.planEarlier" :key="item.id"><li><span x-text="$store.convo.earlierLabel(item)"></span><button type="button" class="button" :disabled="$store.convo.planBusy" @click="$store.convo.openEarlier(item.id)" :aria-label="'Go on planning: ' + (item.topic || 'Untitled plan')" title="Goes on with that plan; the one shown is kept">Go on</button></li></template></ul>
     </div>
   </section>
+  <section class="convo-captions" x-show="$store.convo.interpreting || $store.convo.interpretWaiting || $store.convo.captions.length || $store.convo.interpretNote" :class="{ large: $store.convo.captionsLarge }" aria-label="Live translation">
+    <div class="convo-captions-head">
+      <span class="material-symbols-outlined" aria-hidden="true">translate</span>
+      <strong x-text="$store.convo.interpreting ? ('Translating · ' + $store.convo.interpretMine + ' ⇄ ' + $store.convo.interpretTheirs) : ($store.convo.interpretWaiting ? 'Translation starts in a moment…' : 'Translation')"></strong>
+      <button type="button" class="button" @click="$store.convo.captionsLarge = !$store.convo.captionsLarge" :aria-pressed="$store.convo.captionsLarge ? 'true' : 'false'" x-text="$store.convo.captionsLarge ? 'Smaller' : 'Larger'"></button>
+      <button type="button" class="button" x-show="$store.convo.interpreting || $store.convo.interpretWaiting" @click="$store.convo.stopInterpreting()">Stop</button>
+    </div>
+    <p class="convo-hint" role="status" x-show="$store.convo.interpretNote" x-text="$store.convo.interpretNote"></p>
+    <ol class="convo-captions-list" aria-live="polite"><template x-for="item in $store.convo.captions.slice(-6)" :key="item.seq"><li><span class="convo-caption-say" x-text="item.say || '…'"></span><span class="convo-caption-heard"><span x-text="item.language"></span><span x-show="item.language"> · </span><span x-text="item.heard"></span></span></li></template></ol>
+  </section>
   <ul class="convo-activity" x-show="$store.convo.activeJobs.length" aria-label="Background tasks in progress"><template x-for="job in $store.convo.activeJobs" :key="job.id"><li><span class="convo-activity-state" x-text="$store.convo.jobState(job)"></span><span class="convo-activity-text" x-text="job.prompt"></span><span class="convo-activity-chat" x-show="$store.convo.jobChat(job)" x-text="'in ' + $store.convo.jobChat(job)"></span><span class="convo-activity-change" role="status" x-show="$store.convo.changeState(job)" x-text="$store.convo.changeState(job)"></span><span class="convo-activity-buttons"><button type="button" class="button" x-show="['queued','running'].includes(job.status)" @click="$store.convo.cancelJob(job)">Cancel</button><button type="button" class="button" x-show="$store.convo.canSteer(job)" @click="$store.convo.openSteer(job)" :aria-expanded="$store.convo.steerOpen === job.id ? 'true' : 'false'" :title="$store.convo.steerHint(job)" x-text="$store.convo.steerLabel(job)"></button></span><form class="convo-steer" x-show="$store.convo.steerOpen === job.id && $store.convo.canSteer(job)" @submit.prevent="$store.convo.steerJob(job)"><input type="text" :value="$store.convo.steerText" @input="$store.convo.steerText = $event.target.value" maxlength="8000" placeholder="What should change?" aria-label="What should change about this task" @keydown.escape.stop.prevent="$store.convo.closeSteer()"><button type="submit" class="button" :disabled="$store.convo.steerBusy || !$store.convo.steerText.trim()">Send</button><button type="button" class="button" @click="$store.convo.closeSteer()">Close</button></form></li></template></ul>
   <div class="convo-log">
     <section class="convo-transcript" role="log" aria-live="off" aria-label="Voice conversation history" tabindex="0"
@@ -126,6 +136,12 @@ install();
 .convo-panel .convo-icon{min-width:36px;padding:.25rem .5rem;display:inline-flex;align-items:center;justify-content:center}
 .convo-panel .convo-icon .material-symbols-outlined{font-size:1.25rem}
 .convo-target{display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.8rem}
+.convo-captions{display:flex;flex-direction:column;gap:.35rem;border:1px solid var(--color-border);border-left:3px solid #6f9fd8;border-radius:8px;padding:.45rem .7rem;background:var(--color-panel)}
+.convo-captions-head{display:flex;align-items:center;gap:.5rem;font-size:.82rem}.convo-captions-head strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.convo-captions-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.3rem}
+.convo-captions-list li{display:flex;flex-direction:column;gap:.1rem}
+.convo-caption-say{font-size:.95rem;line-height:1.35}.convo-caption-heard{font-size:.75rem;opacity:.7}
+.convo-captions.large .convo-caption-say{font-size:1.6rem;line-height:1.3}.convo-captions.large .convo-caption-heard{font-size:.9rem}
 .convo-target-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .convo-modes{display:flex;align-items:center;gap:.15rem;flex-shrink:0}
 .convo-menu-anchor{position:relative;display:flex;align-items:center}

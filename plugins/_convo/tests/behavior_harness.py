@@ -179,6 +179,11 @@ def is_cut_in(payload):
     return convo_cut_in.ASKED in str(payload.get('system') or '')
 
 
+def is_interpreter(payload):
+    """Whether a request is one piece of live translation (convo_interpreter)."""
+    return str(payload.get('system') or '').startswith('You are a live interpreter')
+
+
 def is_belongs(payload):
     """Whether a request is the check whether speech taken for talk to someone else goes on with the conversation
     (convo_voice_tools.belongs)."""
@@ -320,6 +325,15 @@ class ScriptedSidecar:
             # The owed answer itself: kept apart (h.owed_answers), answered with `h.owed_text`.
             self.h.owed_answers.append(copy.deepcopy(payload))
             yield {'type': 'text.delta', 'text': self.h.owed_text}
+            yield {'type': 'answer.done'}
+            return
+        if is_interpreter(payload):
+            self.h.interpret_reads.append(copy.deepcopy(payload))
+            text = self.h.interpret_text
+            if isinstance(text, list):
+                text = text.pop(0) if text else 'LANGUAGE: Spanish\nHEARD: ...\nSAY: ...'
+            await asyncio.sleep(self.h.interpret_delay)
+            yield {'type': 'text.delta', 'text': text}
             yield {'type': 'answer.done'}
             return
         if is_cut_in(payload):
@@ -468,6 +482,9 @@ class Harness:
         # Whether to cut in while the user speaks (is_cut_in): what the model answers (a text, a list used in turn, or a dict by what is
         # read: 'speech' / 'result'), how long it takes, and the requests (kept apart from the replies).
         self.cut_in_text, self.cut_in_delay, self.cut_in_reads = 'WAIT', .3, []
+        # Live translation (is_interpreter): the three lines the model writes for each piece (a text, or a list used in turn), how long it
+        # takes, and the requests (kept apart from the replies).
+        self.interpret_text, self.interpret_delay, self.interpret_reads = 'LANGUAGE: Spanish\nHEARD: hola\nSAY: hello', .3, []
         self.timeline, self.dispatches, self.answers, self.spoken, self.arrivals = [], [], [], [], []
         self.truth = dict(truth or {}); self.dummy = None
         self.host = RecordingHost()
@@ -559,6 +576,12 @@ class Harness:
 
     async def playback(self, turn, phrase, status='completed'):
         return await self.handler.process('convo.playback', {**self.ids(), 'turn_id': turn, 'phrase_id': phrase, 'status': status}, 'browser')
+
+    async def interpret(self, action, **fields):
+        return await self.handler.process('convo.interpret', {**self.ids(), 'action': action, **fields}, 'browser')
+
+    async def piece(self, wav):
+        return await self.handler.process('convo.piece', {**self.ids(), 'audio': wav}, 'browser')
 
     async def cut_in_report(self, turn, status, **fields):
         """The page about a cut-in it held (webui/cut-in.js): 'started' at a pause, 'yielded', 'dropped'."""

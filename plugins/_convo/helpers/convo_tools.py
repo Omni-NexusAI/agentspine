@@ -190,6 +190,13 @@ CATALOG = {
         'group': 'interface', 'kind': 'quick', 'small': False, 'label': 'voice speed', 'activity': 'Changing the voice…',
         'description': "Speak slower, faster or at the normal speed for the rest of this conversation, when the user asks.",
         'primary': 'speed', 'arguments': {'speed': _choice('How to speak from now on.', ('slower', 'normal', 'faster'))}},
+    'translate': {
+        'group': 'interface', 'kind': 'quick', 'small': False, 'label': 'live translation', 'activity': 'Getting ready to translate…',
+        'description': "Interpret live between the user and someone speaking another language: from your next quiet moment on, what is "
+                       "said is translated piece by piece and shown as captions in the panel, until the user stops it there. Use it "
+                       "when the user asks you to interpret, translate a conversation or help them talk with someone in another language.",
+        'primary': 'languages', 'arguments': {'languages': _text("The two languages, the user's own first (for example: English and "
+                                                                  "Spanish); one language alone means the user's own and that one.", limit=80)}},
     'voice_mode': {
         'group': 'always', 'kind': 'quick', 'small': False, 'label': 'mode change', 'activity': 'Changing how we talk…',
         'ask': 'Change the voice mode',

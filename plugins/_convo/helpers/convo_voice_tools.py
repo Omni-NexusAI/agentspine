@@ -661,6 +661,17 @@ async def act(rt, sid, state, session, turn, name, args, config):
             return await _cancel(rt, state, session, str(args.get('what') or ''), str(args.get('kind') or ''))
         if name == 'steer_task':
             return await _steer(rt, sid, state, session, turn, args)
+        if name == 'translate':
+            interpreter = rt._helper('convo_interpreter')
+            spoken = list(state.get('reply_languages', {}).values())
+            found = interpreter.pair(args['languages'], mine=(spoken[-1] if spoken else '') or 'English')
+            if found is None:
+                return False, 'the two languages were not clear: ask which ones'
+            refusal = rt._interpret_ask(state, *found)
+            if refusal:
+                return False, refusal
+            return True, ('Live translation between %s and %s starts as soon as you have finished this reply; captions show in the '
+                          'panel and its Stop button ends it. Tell the user so in one short sentence; do not translate anything now.' % found)
         if name == 'voice_speed':
             state['speed'] = SPEEDS[args['speed']]
             role = config["roles"]["tts"]

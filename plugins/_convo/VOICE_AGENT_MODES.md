@@ -72,7 +72,7 @@ What the voice agent does with what it hears, whichever of the modes above carri
 
 Voice only: talk and look things up, everything else on the user's yes, a plan that is written beside the conversation and can be handed over. Contract and tests: `AGENTS.md` ("Planning mode"). It is also the first of the permission modes the user asked for later (auto, ask): its floor is applied after the permission join (`convo_policy.set_authorizer`), so a later mode can tighten what runs but never loosen planning.
 
-## Live translation — design; stage 1 is prepared, nothing else is built
+## Live translation — stage 1 prepared, stage 2 (captions) built and tested with scripted models only
 
 The user wants what a commercial voice translator does: the agent speaks the translation while the other person is still talking, both ways, with several people, on request or by itself. Their decisions: their own models first (a cloud interpreter later, as a choice with its own consent); one device between people, earbuds, calls and videos on the PC, and the VR headset or launcher.
 
@@ -88,6 +88,7 @@ The user wants what a commercial voice translator does: the agent speaks the tra
 
 **Stage 1 comes first, and decides.** Can the user's own model translate pieces of speech well and quickly enough? Pieces cut three ways against the whole sentence, in four languages: meaning kept, words lost or doubled at the cuts, the language recognised, the time to the text, the time to the first sound with the cloned voice and with a quicker one. Go on when at least 90% of the pieces keep their meaning and the usual delay is 7 seconds or less; otherwise choose together (another model, or the cloud interpreter). The test texts and the measuring program are in `tests/translation/` and send nothing by themselves; running them uses the user's model and speech server, so it waits for the user's word.
 
-Then: captions live; voice in pauses; voice while the person talks, where the echo check allows; two outputs and PC sound; by name and by itself; the cloud interpreter. Each is its own step.
+Stage 2, captions live, is built (2026-11-29: helpers/convo_interpreter.py, started by voice or the panel, pieces at tiny pauses, captions
+in the panel, nothing stored; contract in AGENTS.md). Then: voice in pauses; voice while the person talks, where the echo check allows; two outputs and PC sound; by name and by itself; the cloud interpreter. Each is its own step.
 
 Not settled, and not to be claimed: that any local model does this well; the delay of a cloned voice (about 2.3 s to its first sound was measured on 2026-11-18, likely the largest part); whether the launcher can hand over the PC's sound; prices and two-way behaviour of cloud interpreters beyond what their own documentation says.

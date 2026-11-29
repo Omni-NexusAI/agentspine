@@ -401,6 +401,7 @@ function overlapFields(candidate, voiced, final = false) {
 
 function beginCandidate(attempt) {
     if (attempt !== generation || !store.session || reattaching) return;   // re-attaching: speech then is not sent (the server waits)
+    if (store.interpreting) { setHearing(true); lastActivity = Date.now(); return; }   // translating: pieces, not candidates
     // A test clip armed in diagnostics takes this utterance instead: no candidate, no probe, no turn.
     if (store.clipArmed) { clipCapture = { label: store.clipArmed, attempt }; store.clipArmed = ''; store.clipNote = 'Recording the test clip…'; return; }
     setHearing(true); lastActivity = Date.now();
@@ -425,6 +426,7 @@ function beginCandidate(attempt) {
 
 async function sendCandidate(value, attempt, final, meta = null) {
     if (clipCapture) return;                                  // a test clip is recording: no probe (its end is saved by turn)
+    if (store.interpreting) return;                           // translating: what was said goes to the interpreter (turn)
     if (attempt !== generation || !store.session || !candidateCapture || reattaching) return;
     const candidate = candidateCapture;
     candidate.sequence++; candidate.final = final;
@@ -1037,6 +1039,8 @@ export const store = createStore('convo', {
     work: '', workName: '', workDebounceMs: 300, // the conversation across chats: the chat work goes to by default ('' = none) and its title
     pendingAction: null,                         // what Convo asks before going ahead ({id, label, summary, busy}): one card, Run or Dismiss
     modes: null, menu: '', modesBusy: false, modesNote: '',
+    // Live translation (convo_interpreter): on, its two languages, the captions so far (memory only, cleared when voice stops).
+    interpreting: false, interpretWaiting: false, interpretMine: '', interpretTheirs: '', captions: [], captionsLarge: false, interpretNote: '',
     plan: null, planOpen: false, planText: '', planDirty: false, planBase: 0, planFrom: '', planBusy: false, planNote: '', planClash: false, planLost: [], planEarlierOpen: false, planVersionsOpen: false,   // planning mode (below)
     links: [], uiWaitMs: UI_WAIT_MS,             // "Open <title>" link cards from the open tool (at most three); how long a host call may take
     busyRetryMs: [250, 500, 1000, 1500, 2000],   // how long a completed turn may wait for a free server before it is reported as not answered
@@ -1556,6 +1560,17 @@ export const store = createStore('convo', {
                     if (event.type === 'notice_retry') { if (event.job_id) noticeSeen.delete(String(event.job_id)); return; }
                 }
                 if (client !== ownedClient || !this.session || event?.session_id !== this.session.id || event.epoch !== this.session.epoch) return;
+                if (event.type === 'interpret.state') {
+                    this.interpreting = !!event.on; this.interpretWaiting = false; this.interpretNote = String(event.message || '').slice(0, 300);
+                    if (event.on) { this.interpretMine = String(event.mine || ''); this.interpretTheirs = String(event.theirs || ''); this.captions = []; }
+                    updateOrb(); return;
+                }
+                if (event.type === 'interpret.piece') {
+                    if (!event.heard && !event.say) return;
+                    this.captions = [...this.captions, { seq: Number(event.seq) || 0, language: String(event.language || '').slice(0, 40),
+                        heard: String(event.heard || '').slice(0, 600), say: String(event.say || '').slice(0, 600), seconds: Number(event.seconds) || 0 }].slice(-30);
+                    return;
+                }
                 if (event.type === 'candidate.state') {
                     const candidate = candidates.get(event.turn_id);
                     if (!candidate || event.sequence < candidate.sequence) return;
@@ -1621,7 +1636,7 @@ export const store = createStore('convo', {
             const choices = readChoices(this.soundInput());
             audioMode = phoneAudioMode({ phone: isPhone(), devices: await listDevices(), override: choices.phone_mode });
             const sound = this.soundValues(), key = this.soundKey();
-            ownedAudio = new AudioSession({ voiceMuted: this.voiceMuted, muted: this.micMuted, maximum: this.settings.max_audio_seconds, deviceId: binding.device()?.deviceId, echoGuard: sound.echo_guard, sound, onMeter: meterReading, onMicrophone: microphoneIssue,
+            ownedAudio = new AudioSession({ voiceMuted: this.voiceMuted, muted: this.micMuted, pieces: () => this.interpreting, maximum: this.settings.max_audio_seconds, deviceId: binding.device()?.deviceId, echoGuard: sound.echo_guard, sound, onMeter: meterReading, onMicrophone: microphoneIssue,
                 echoState: echoByMode.get(audioMode.mode) ?? null, page: pageAudio(), processing: captureProcessing(audioMode.mode, choices), onOutput: outputNotice,
                 onStart: () => beginCandidate(attempt),
                 onProbe: (value, meta) => { if (!this.settings.text_input_required) void sendCandidate(value, attempt, false, meta); },
@@ -1655,6 +1670,7 @@ export const store = createStore('convo', {
         const current = this.session, socket = client;
         try { if (audio?.echoSnapshot?.()) echoByMode.set(audioMode.mode, audio.echoSnapshot()); } catch {}   // the room is learned once per mode
         this.session = null; client = null; audio?.close(); audio = null; this.draft = '';
+        this.interpreting = false; this.interpretWaiting = false; this.captions = []; this.interpretNote = '';
         cutIn?.over(); cutIn = null; clearTimeout(cutInTimer); cutInTimer = null;
         if (current && socket) await request('stop', { session_id: current.id }, socket).catch(() => {});
         socket?.disconnect();
@@ -1849,6 +1865,7 @@ export const store = createStore('convo', {
         if (recording && attempt === generation) { const take = recording; recording = null; clearTimeout(take.timer); take.resolve({ value, meta }); }
         setHearing(false); lastActivity = Date.now();
         if (attempt !== generation || !this.session || reattaching) return;   // re-attaching: speech then is not sent (as sendCandidate)
+        if (this.interpreting) { void request('piece', { ...identity(), audio: value }).catch(() => {}); return; }   // translating
         if (!this.settings.text_input_required) { await sendCandidate(value, attempt, true, meta); return; }
         const candidate = candidateCapture;
         candidateCapture = null; // Text-only capability remains explicit, never substitutes for direct audio.
@@ -1911,7 +1928,7 @@ export const store = createStore('convo', {
             if (attempt !== generation) return;
             const sound = this.soundValues();
             // The same page output and the same phone audio mode as the conversation it continues (the mode is fixed per conversation).
-            const replacement = new AudioSession({ voiceMuted: this.voiceMuted, muted: this.micMuted, maximum: this.settings.max_audio_seconds, deviceId: binding.device()?.deviceId, echoGuard: sound.echo_guard, echoState, sound, onMeter: meterReading, onMicrophone: microphoneIssue,
+            const replacement = new AudioSession({ voiceMuted: this.voiceMuted, muted: this.micMuted, pieces: () => this.interpreting, maximum: this.settings.max_audio_seconds, deviceId: binding.device()?.deviceId, echoGuard: sound.echo_guard, echoState, sound, onMeter: meterReading, onMicrophone: microphoneIssue,
                 page: pageAudio(), processing: captureProcessing(audioMode.mode, readChoices(this.soundInput())), onOutput: outputNotice,
                 onStart: () => beginCandidate(attempt),
                 onProbe: (value, meta) => { if (!this.settings.text_input_required) void sendCandidate(value, attempt, false, meta); },
@@ -2060,6 +2077,22 @@ export const store = createStore('convo', {
     get permissionLabel() { return PERMISSIONS.find(item => item.id === this.permissionNow).label; },
     get permissionIcon() { return PERMISSIONS.find(item => item.id === this.permissionNow).icon; },
     get permissionItems() { return PERMISSIONS.map(item => ({ ...item, on: item.id === this.permissionNow })); },
+    // Live translation from the panel: starts at the next quiet moment (the server says when: interpret.state); Stop ends it.
+    async startInterpreting(mine, theirs) {
+        if (!this.session || this.interpreting || this.interpretWaiting) return false;
+        this.interpretNote = ''; this.interpretWaiting = true;
+        try {
+            const answer = await request('interpret', { ...identity(), action: 'start', mine, theirs });
+            if (!answer?.ok) { this.interpretWaiting = false; this.interpretNote = String(answer?.message || 'Live translation could not start.').slice(0, 300); }
+            return !!answer?.ok;
+        } catch (error) { this.interpretWaiting = false; this.interpretNote = String(error?.message || error).slice(0, 300); return false; }
+    },
+    async stopInterpreting() {
+        if (!this.session) return false;
+        try { await request('interpret', { ...identity(), action: 'stop' }); } catch {}
+        this.interpreting = false; this.interpretWaiting = false; updateOrb();
+        return true;
+    },
     toggleMenu(name) {
         this.menu = this.menu === name ? '' : name;
         this.modesNote = '';

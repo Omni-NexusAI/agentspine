@@ -11,6 +11,11 @@
   that is done with goes (`planId`), not one asked about a plan that was so already (`planStatus`). Discarding says what the plan was seen to be (`status`). Plan in the Permissions menu begins a new plan (`fresh`); "Go on planning" goes on with the one kept last. The hotkey looks first when nobody was looking (`look`), and its failure is announced. The card opens by itself when planning begins and stays as the user leaves it. A textarea, so the transcript
   stays the panel's only scroller; no `x-model`. A task that waits says so (`jobState`). Planning switched on drops the open question's card.
   The hotkey row stores `planning_hotkey`, beside the table. Tests: `plan-panel.test.mjs`.
+- Live translation (helpers/convo_interpreter.py): `interpret.state` turns `interpreting` on and off; while on, `beginCandidate` and
+  `sendCandidate` send nothing, the boundary cuts pieces (`pieces: () => this.interpreting` on both audio sessions) and `turn` sends each
+  as `convo.piece`. `interpret.piece` adds a caption (the last 30 in memory; the panel's `.convo-captions` shows six, no scroller, a
+  Larger view, Stop). Cleared when voice stops. `startInterpreting(mine, theirs)` asks the server, which starts it at a quiet moment.
+  Tests: `pieces.test.mjs`.
 - A cut-in (`cut-in.js`, helpers/convo_cut_in.py): audio events marked `cut_in` are held (`CutIn.offer`) until a gap of `PAUSE` seconds
   in the user's speech, or no utterance open (read from the capture's own `SpeechBoundary`: chunks, silence, voiced seconds, onset), at
   most `HOLD` seconds (NOW then plays, SOON is dropped), and played in order through the same path as any reply (`playAudio`). While one
