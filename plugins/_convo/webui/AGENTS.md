@@ -15,7 +15,11 @@
   `sendCandidate` send nothing, the boundary cuts pieces (`pieces: () => this.interpreting` on both audio sessions) and `turn` sends each
   as `convo.piece`. `interpret.piece` adds a caption (the last 30 in memory; the panel's `.convo-captions` shows six, no scroller, a
   Larger view, Stop). Cleared when voice stops. `startInterpreting(mine, theirs)` asks the server, which starts it at a quiet moment.
-  Tests: `pieces.test.mjs`.
+  Spoken translations arrive as audio events marked `interpret`; `PauseQueue` (cut-in.js) starts each in a gap of `PAUSE` seconds in
+  what the microphone hears or after `TRANSLATION_HOLD`, one per gap, never stops one that began, and `clear`s what has not begun
+  when translation ends. The panel's Spoken / Silent button calls `speakTranslations`. A piece cut at `PIECE_MAX` without a pause
+  is carried into the next (`carry`, `PIECE_OVERLAP`, `lastTurn.overlapped` sent as `overlap`). Tests: `pieces.test.mjs`,
+  `cut-in.test.mjs`.
 - A cut-in (`cut-in.js`, helpers/convo_cut_in.py): audio events marked `cut_in` are held (`CutIn.offer`) until a gap of `PAUSE` seconds
   in the user's speech, or no utterance open (read from the capture's own `SpeechBoundary`: chunks, silence, voiced seconds, onset), at
   most `HOLD` seconds (NOW then plays, SOON is dropped), and played in order through the same path as any reply (`playAudio`). While one

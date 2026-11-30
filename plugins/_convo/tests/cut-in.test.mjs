@@ -70,3 +70,50 @@ test('a new cut-in, or one of a newer epoch, replaces an old one instead of play
     r.cut.offer({ ...event(3, 'now', 'audio.phrase', 'd'), epoch: 2 });         // another cut-in: it takes the old one's place, held
     assert.deepEqual(r.played, [1]); assert.equal(r.cut.current.turn, 'd');
 });
+
+// Spoken translations: each starts in a gap, never stops for the speaker, and waits its own turn.
+import { PauseQueue, TRANSLATION_HOLD } from '../webui/cut-in.js';
+
+function queueRig(heard = { open: true, silence: 0 }) {
+    let now = 0;
+    const played = [];
+    const queue = new PauseQueue({ play: event => played.push(event.n), speaking: () => heard, clock: () => now });
+    return { queue, played, heard, at: seconds => { now = seconds; queue.tick(); } };
+}
+const said = (n, turn_id, type = 'audio.chunk') => ({ type, turn_id, interpret: true, epoch: 1, n });
+
+test('a translation waits for a short gap in the speech, then all of it plays, also what comes later', () => {
+    const r = queueRig();
+    assert.equal(r.queue.offer({ type: 'audio.chunk', turn_id: 'x', n: 0 }), false);          // not a translation: not taken
+    assert.equal(r.queue.offer(said(1, 'a', 'audio.begin')), true); r.queue.offer(said(2, 'a'));
+    r.at(1); assert.deepEqual(r.played, []); assert.equal(r.queue.waiting(), true);
+    r.heard.silence = PAUSE; r.at(1.2);
+    assert.deepEqual(r.played, [1, 2]);
+    r.heard.silence = 0; r.queue.offer(said(3, 'a', 'audio.end'));                            // the speaker goes on: it is not stopped
+    assert.deepEqual(r.played, [1, 2, 3]);
+});
+
+test('a speaker who never pauses is not waited for longer than the hold', () => {
+    const r = queueRig();
+    r.queue.offer(said(1, 'a'));
+    r.at(TRANSLATION_HOLD - .1); assert.deepEqual(r.played, []);
+    r.at(TRANSLATION_HOLD); assert.deepEqual(r.played, [1]);
+});
+
+test('nobody speaking: at once; the next translation waits its own turn, in order', () => {
+    const r = queueRig({ open: false });
+    r.queue.offer(said(1, 'a')); assert.deepEqual(r.played, [1]);
+    r.heard.open = true; r.heard.silence = 0;
+    r.queue.offer(said(2, 'b')); r.queue.offer(said(3, 'c'));
+    r.at(.1); assert.deepEqual(r.played, [1]);
+    r.heard.silence = PAUSE; r.at(.5); assert.deepEqual(r.played, [1, 2]);                     // one per gap: b, not yet c
+    r.heard.silence = 0; r.at(.6); assert.deepEqual(r.played, [1, 2]);
+    r.at(.6 + TRANSLATION_HOLD); assert.deepEqual(r.played, [1, 2, 3]);
+});
+
+test('stop drops what has not begun', () => {
+    const r = queueRig();
+    r.queue.offer(said(1, 'a')); r.queue.clear();
+    r.heard.silence = PAUSE; r.at(1);
+    assert.deepEqual(r.played, []); assert.equal(r.queue.waiting(), false);
+});

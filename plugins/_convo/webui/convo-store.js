@@ -3,7 +3,7 @@ import { callJsonApi } from '/js/api.js';
 import { createNamespacedClient } from '/js/websocket.js';
 import { getCurrentContextId, getCurrentContext, openModal } from '/js/shortcuts.js';
 import { AudioSession } from './audio.js';
-import { CutIn } from './cut-in.js';
+import { CutIn, PauseQueue } from './cut-in.js';
 import { ACTIVE_JOB, GLOBAL_SCOPE, PAGE, captureAnchor, deriveTimings, changeState, describeEvent, foldTurns, markTurn, mergeEvents, nearBottom, planState, restoreAnchor, summarizeTimings, toBottom, wrapTab } from './view-helpers.js';
 import { announce, cueFor, emitCue, orbView, releaseOrb, syncOrb } from './orb.js';
 import { bindOrbGesture, continuousDraft, dictationEndNote } from './dictation.js';
@@ -15,6 +15,13 @@ import { bindHotkeys } from './hotkeys.js';
 let client = null, audio = null, generation = 0;
 let cutIn = null, cutInTimer = null;          // a cut-in held until the user pauses (cut-in.js)
 // Its timing is checked every 50 ms, only while one is held or playing.
+let spokenTranslations = null, translationTimer = null;      // spoken translations, each started in a gap (cut-in.js PauseQueue)
+function translationTick() {
+    clearTimeout(translationTimer); translationTimer = null;
+    if (!spokenTranslations?.waiting()) return;
+    spokenTranslations.tick();
+    if (spokenTranslations?.waiting()) translationTimer = setTimeout(translationTick, 50);
+}
 function cutInTick() {
     clearTimeout(cutInTimer); cutInTimer = null;
     if (!cutIn?.current) return;
@@ -1040,7 +1047,7 @@ export const store = createStore('convo', {
     pendingAction: null,                         // what Convo asks before going ahead ({id, label, summary, busy}): one card, Run or Dismiss
     modes: null, menu: '', modesBusy: false, modesNote: '',
     // Live translation (convo_interpreter): on, its two languages, the captions so far (memory only, cleared when voice stops).
-    interpreting: false, interpretWaiting: false, interpretMine: '', interpretTheirs: '', captions: [], captionsLarge: false, interpretNote: '',
+    interpreting: false, interpretWaiting: false, interpretMine: '', interpretTheirs: '', interpretVoice: true, captions: [], captionsLarge: false, interpretNote: '',
     plan: null, planOpen: false, planText: '', planDirty: false, planBase: 0, planFrom: '', planBusy: false, planNote: '', planClash: false, planLost: [], planEarlierOpen: false, planVersionsOpen: false,   // planning mode (below)
     links: [], uiWaitMs: UI_WAIT_MS,             // "Open <title>" link cards from the open tool (at most three); how long a host call may take
     busyRetryMs: [250, 500, 1000, 1500, 2000],   // how long a completed turn may wait for a free server before it is reported as not answered
@@ -1509,6 +1516,13 @@ export const store = createStore('convo', {
                     return boundary ? { open: boundary.chunks.length > 0, silence: boundary.silence, voiced: boundary.speech, onset: boundary.onsetAt } : { open: false };
                 },
             });
+            spokenTranslations = new PauseQueue({
+                play: event => { if (client === ownedClient && event.session_id === this.session?.id && event.epoch === this.session?.epoch) playAudio(event); },
+                speaking: () => {
+                    const boundary = audio?.boundary;
+                    return boundary ? { open: boundary.chunks.length > 0, silence: boundary.silence } : { open: false };
+                },
+            });
             await ownedClient.on('convo.event', envelope => {
                 const event = envelope.data;
                 if (client === ownedClient && this.session && event?.session_id === this.session.id && event.type === 'candidate.admitted') {
@@ -1564,8 +1578,10 @@ export const store = createStore('convo', {
                 }
                 if (client !== ownedClient || !this.session || event?.session_id !== this.session.id || event.epoch !== this.session.epoch) return;
                 if (event.type === 'interpret.state') {
+                    const was = this.interpreting;
                     this.interpreting = !!event.on; this.interpretWaiting = false; this.interpretNote = String(event.message || '').slice(0, 300);
-                    if (event.on) { this.interpretMine = String(event.mine || ''); this.interpretTheirs = String(event.theirs || ''); this.captions = []; }
+                    if (event.on) { this.interpretMine = String(event.mine || ''); this.interpretTheirs = String(event.theirs || ''); this.interpretVoice = event.voice !== false; if (!was) this.captions = []; }
+                    else { spokenTranslations?.clear(); clearTimeout(translationTimer); translationTimer = null; }      // what has not begun is not said
                     updateOrb(); return;
                 }
                 if (event.type === 'interpret.piece') {
@@ -1600,6 +1616,8 @@ export const store = createStore('convo', {
                 if (event.type === 'error') { if (audio?.pcm?.size) audio.interrupt(); failTurn(new Error(event.message), event.turn_id); }
                 // A cut-in's audio (the assistant taking the floor while the user still speaks) waits for a pause (cut-in.js).
                 if (cutIn?.offer(event)) { cutInTick(); return; }
+                // A spoken translation starts in a short gap in the speaker's speech and is never stopped by them carrying on.
+                if (spokenTranslations?.offer(event)) { translationTick(); return; }
                 if (event.type === 'text.delta') replyWorks(typeof event.turn_id === 'string' ? event.turn_id : '');
                 if (event.type === 'text.delta') {
                     // The draft follows one turn; once that turn's words are in the history, the history shows them instead.
@@ -1674,6 +1692,7 @@ export const store = createStore('convo', {
         this.session = null; client = null; audio?.close(); audio = null; this.draft = '';
         this.interpreting = false; this.interpretWaiting = false; this.captions = []; this.interpretNote = '';
         cutIn?.over(); cutIn = null; clearTimeout(cutInTimer); cutInTimer = null;
+        spokenTranslations?.clear(); spokenTranslations = null; clearTimeout(translationTimer); translationTimer = null;
         if (current && socket) await request('stop', { session_id: current.id }, socket).catch(() => {});
         socket?.disconnect();
         updateOrb();
@@ -1867,7 +1886,7 @@ export const store = createStore('convo', {
         if (recording && attempt === generation) { const take = recording; recording = null; clearTimeout(take.timer); take.resolve({ value, meta }); }
         setHearing(false); lastActivity = Date.now();
         if (attempt !== generation || !this.session || reattaching) return;   // re-attaching: speech then is not sent (as sendCandidate)
-        if (this.interpreting) { void request('piece', { ...identity(), audio: value }).catch(() => {}); return; }   // translating
+        if (this.interpreting) { void request('piece', { ...identity(), audio: value, overlap: !!audio?.boundary?.lastTurn?.overlapped }).catch(() => {}); return; }   // translating
         if (!this.settings.text_input_required) { await sendCandidate(value, attempt, true, meta); return; }
         const candidate = candidateCapture;
         candidateCapture = null; // Text-only capability remains explicit, never substitutes for direct audio.
@@ -2088,6 +2107,15 @@ export const store = createStore('convo', {
             if (!answer?.ok) { this.interpretWaiting = false; this.interpretNote = String(answer?.message || 'Live translation could not start.').slice(0, 300); }
             return !!answer?.ok;
         } catch (error) { this.interpretWaiting = false; this.interpretNote = String(error?.message || error).slice(0, 300); return false; }
+    },
+    // Speak the translations aloud, or show them only: from the next piece on.
+    async speakTranslations(on) {
+        if (!this.session || !this.interpreting) return false;
+        try {
+            const answer = await request('interpret', { ...identity(), action: 'voice', on: !!on });
+            if (answer?.ok) this.interpretVoice = !!answer.voice;
+            return !!answer?.ok;
+        } catch { return false; }
     },
     async stopInterpreting() {
         if (!this.session) return false;

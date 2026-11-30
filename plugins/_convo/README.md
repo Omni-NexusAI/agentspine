@@ -60,7 +60,7 @@ The companion plugin `plugins/convo_d1_decider` is a development-only backend th
 
 **Live translation (captions)**
 
-- Ask Convo to interpret ("translate between English and Spanish for us"): from the next quiet moment on, what is said around you is cut into short pieces and each is translated by your conversation model; the panel shows the translation large, with what was heard and its language small underneath. *Larger* turns it into big text you can show the other person; *Stop* ends it and the conversation is as before.
+- Ask Convo to interpret ("translate between English and Spanish for us"): from the next quiet moment on, what is said around you is cut into short pieces and each is translated by your conversation model; the panel shows the translation large, with what was heard and its language small underneath. *Larger* turns it into big text you can show the other person; *Stop* ends it and the conversation is as before. The translations are also spoken aloud, each in the other language, starting in a short pause of the speaker; *Spoken / Silent* switches that. (Spoken translation has only been tried with stand-in models so far.)
 - Nothing of it is spoken yet (that is the next step), and nothing of other people's words is kept: the captions are gone when voice stops. While it is on, Convo does not answer: it only translates.
 - Your conversation model must take audio. One outside your network hears other people's speech only after you allow it in *Settings, Conversation*. How well and how fast your own model does this is measured first (`tests/translation/measure.py`); no number is claimed before that.
 

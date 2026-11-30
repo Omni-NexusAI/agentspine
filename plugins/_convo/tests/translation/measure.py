@@ -141,7 +141,10 @@ def cut_pauses(loud, pause=.18, shortest=1.5, longest=5.0):
     return [piece for piece in pieces if piece[1] > piece[0]]
 
 
-CUTS = {'whole': cut_whole, 'fixed 2 s': cut_fixed, 'small pauses': cut_pauses,
+OVERLAP = 50            # frames (one second) that a piece cut without a pause shares with the one before it
+OVERLAPPED = 'fixed 2 s, overlapped'
+CUTS = {'whole': cut_whole, 'fixed 2 s': cut_fixed, OVERLAPPED: lambda loud: [(max(0, first - OVERLAP), last) for first, last in cut_fixed(loud)],
+        'small pauses': cut_pauses,
         'clauses': lambda loud: cut_pauses(loud, .35, 2.5, 8.0)}
 
 
@@ -156,27 +159,35 @@ def pieces_of(samples, cut):
 
 
 # ── the interpreter ────────────────────────────────────────────────────────────────────────────────────────────────────
-def system_text(first, second):
-    return ('You are a live interpreter between %s and %s. You hear one short piece of speech at a time (the recording), cut at a pause and often '
-            'in the middle of a sentence. Write exactly three lines and nothing else:\nLANGUAGE: the language spoken in this piece\nHEARD: what was '
-            'said in this piece, word for word, in its own language\nSAY: the translation into the other of the two languages\nSay it the way a '
+_LINES = ('HEARD: what was said in this piece, word for word, in its own language', 'SAY: the translation into the other of the two languages')
+
+
+def system_text(first, second, order='heard'):
+    """`order`: 'heard' (what was heard, then the translation) or 'say' (the translation first, as Convo asks when it speaks them)."""
+    return (('You are a live interpreter between %s and %s. You hear one short piece of speech at a time (the recording), cut at a pause and often '
+            'in the middle of a sentence. Write exactly three lines and nothing else:\nLANGUAGE: the language spoken in this piece\n'
+            + '\n'.join(_LINES if order != 'say' else _LINES[::-1]) + '\nSay it the way a '
             'good interpreter speaks: complete, natural, first person, nothing added, nothing explained, never an answer to what was said. Translate '
             'only what is new in this piece, together with what was still open before it; do not repeat what you have already said. If a part cannot '
             'be translated before more is heard (a verb that comes last), leave that part for the next piece; if nothing can be said yet, write '
-            '"SAY: ..."' % (first, second))
+            '"SAY: ..."') % (first, second))
 
 
-def context_text(before):
+OVERLAP_NOTE = 'The start of this recording repeats the end of the piece before it, so that words cut in half are heard whole: do not translate them twice.'
+
+
+def context_text(before, overlap=False):
+    """`overlap`: this piece was cut without a pause before it, and begins with the last second of the piece before."""
     if not before:
         return 'This is the first piece.'
     rows = ['Heard: %s\nSaid: %s' % (piece['heard'] or '(unclear)', piece['say'] or '...') for piece in before[-CONTEXT_PIECES:]]
-    return 'The pieces before this one:\n' + '\n'.join(rows)
+    return 'The pieces before this one:\n' + '\n'.join(rows) + ('\n' + OVERLAP_NOTE if overlap else '')
 
 
-def request_body(model, system, before, audio):
+def request_body(model, system, before, audio, overlap=False):
     return {'model': model, 'stream': True, 'temperature': 0, 'max_tokens': 400,
             'messages': [{'role': 'system', 'content': system},
-                         {'role': 'user', 'content': [{'type': 'text', 'text': context_text(before) + '\nInterpret this piece:'},
+                         {'role': 'user', 'content': [{'type': 'text', 'text': context_text(before, overlap) + '\nInterpret this piece:'},
                                                       {'type': 'input_audio', 'input_audio': {'data': base64.b64encode(audio).decode(), 'format': 'wav'}}]}]}
 
 
@@ -404,11 +415,11 @@ class Server:
 
 
 # ── the measurement ────────────────────────────────────────────────────────────────────────────────────────────────────
-def interpret(server, model, names, run, samples, cut):
+def interpret(server, model, names, run, samples, cut, order='heard'):
     """One text, cut one way, piece by piece."""
-    system, done = system_text(names[run['source']], names[run['target']]), []
+    system, done = system_text(names[run['source']], names[run['target']], order), []
     for audio, end in pieces_of(samples, cut):
-        text, first, begun, total = server.chat(request_body(model, system, done, wav_bytes(audio)))
+        text, first, begun, total = server.chat(request_body(model, system, done, wav_bytes(audio), overlap=cut == OVERLAPPED and bool(done)))
         done.append({**parse(text), 'end': round(end, 2), 'length': round(len(audio) / RATE, 2), 'first': first, 'text': begun, 'total': total})
     return done
 
@@ -442,7 +453,7 @@ def planned(data, args):
     """What a run would send, counted from the texts (pieces are estimated at 2.6 words a second)."""
     todo = runs(data, args.pairs, args.limit)
     seconds = [max(3.0, len(run['text'].split()) / 2.6 if run['source'] != 'ja' else len(run['text']) / 7.0) for run in todo]
-    pieces = {'whole': len(todo), 'fixed 2 s': sum(math.ceil(value / 2.0) for value in seconds), 'small pauses': sum(math.ceil(value / 3.0) for value in seconds),
+    pieces = {'whole': len(todo), 'fixed 2 s': sum(math.ceil(value / 2.0) for value in seconds), OVERLAPPED: sum(math.ceil(value / 2.0) for value in seconds), 'small pauses': sum(math.ceil(value / 3.0) for value in seconds),
               'clauses': sum(math.ceil(value / 5.0) for value in seconds)}
     asked = sum(pieces[cut] for cut in {'whole', *args.cuts})           # the whole-sentence translation is always made, to compare with
     return {'texts spoken': len({run['speech'] for run in todo}), 'runs': len(todo), 'interpreter requests': asked,
@@ -465,10 +476,10 @@ def measure(data, args, model, speech, judge=None, quick=None, say=print):
     rows = {cut: [] for cut in args.cuts}
     for run in todo:
         samples = clips[run['speech']]
-        whole = interpret(model, args.model, names, run, samples, 'whole')
+        whole = interpret(model, args.model, names, run, samples, 'whole', getattr(args, 'order', 'heard'))
         whole_text = ' '.join(piece['say'] for piece in whole)
         for cut in args.cuts:
-            done = whole if cut == 'whole' else interpret(model, args.model, names, run, samples, cut)
+            done = whole if cut == 'whole' else interpret(model, args.model, names, run, samples, cut, getattr(args, 'order', 'heard'))
             if judge is not None:
                 for piece in done:
                     piece['judged'] = verdict(judge.chat(judge_body(args.judge_model or args.model, run, piece['heard'], piece['say']), started=bool)[0])
@@ -540,6 +551,7 @@ def arguments(argv=None):
     parser.add_argument('--key-env', default='', help='the NAME of an environment variable that holds the key of the conversation model')
     parser.add_argument('--pairs', nargs='*', default=['en-es', 'en-de', 'en-ja'])
     parser.add_argument('--cuts', nargs='*', default=list(CUTS), choices=list(CUTS))
+    parser.add_argument('--order', default='heard', choices=['heard', 'say'], help='what the model writes first: what it heard (default), or the translation (as Convo asks when it speaks them)')
     parser.add_argument('--limit', type=int, default=0, help='texts per direction (default: all)')
     parser.add_argument('--speak', type=int, default=40, help='translations spoken with each voice, for the time to the first sound')
     parser.add_argument('--out', default='translation-measure')

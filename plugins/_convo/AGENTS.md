@@ -854,8 +854,21 @@
   (`system_text`, kept identical to tests/translation/measure.py by a test) and the last `CONTEXT_PIECES` as text after LATE_MARK, the
   piece as its audio; its three lines are `parse`d and sent as `interpret.piece` (`seq`, language, heard, say, seconds, joined). Nothing
   of it is stored; captions live in the page's memory and go when voice stops. Stop (`convo.interpret` stop, the panel's button, Stop,
-  any cancel) ends it and the conversation is as before. Not built yet: speaking the translation (stage 3), speaking over people
-  where the echo check allows, two outputs, by name and by itself, the cloud interpreter.
+  any cancel) ends it and the conversation is as before.
+  - **Spoken (stage 3, 2026-11-30, scripted stand-ins only; no real model or voice has run it):** on by default (`voice` on
+    `convo.interpret` start, `action: 'voice'` switches it for the pieces that follow, `interpret.state.voice`). With the voice on
+    the model is asked for the translation first (`system_text(order='say')`; with it off, the measured order), and the moment its
+    SAY line is complete (`say_ready`) it goes to `_interpret_voice`: one speech request at a time beside the translating, each in
+    the other language of the two (`target`; a name the speech server does not take is sent as Auto), a translation of under
+    `SPEAK_AT_LEAST` words waiting `SPEAK_WAIT` seconds for the next one in the same language (very short phrases come out
+    off-voice). Its turns are `interpret-…` (`interpret_turns`): their audio events carry `interpret` for the page, and their
+    playback acknowledgements only count the phrase off — nothing of a translation reaches the journal. A failed speech request
+    is left out; the caption stays.
+  - **Pieces cut without a pause** (`PIECE_MAX`): the page starts the next piece with the last `PIECE_OVERLAP` second of it
+    (`convo.piece overlap: true`), and that piece's request says so (`OVERLAP_NOTE`), so a phrase cut in half is heard whole and
+    not said twice. `tests/translation/measure.py` has the same cut (`fixed 2 s, overlapped`) and `--order say`; neither is measured.
+  - Not built yet: each speaker's own voice, speaking over people where the echo guard allows, two outputs, by name and by itself,
+    the cloud interpreter.
 - An occasional acknowledgement (`COURTESY*`, `Realtime._courtesy_due`): a finished turn of at most `COURTESY_SECONDS` of speech that the classifier took for an acknowledgement is admitted (`reason: 'courtesy'`) when the last thing the user heard was a reply of at least `COURTESY_WORDS` words, or a finished task's result, to its end, and the last such opportunity was `COURTESY_PAUSE` seconds ago and not the turn before. The reply's late part then carries `COURTESY`: the model may say a few words in character or write [SILENT]. Otherwise an acknowledgement stays unanswered as before.
 - Settings by voice (`change_setting`, kind `work`: the user's own request, or their yes; `convo_voice_tools._setting`): a fixed subset and nothing else. For this conversation, done by the page (`ui.setting` → `convo.ui_result`): `microphone`, `voice` (the assistant's voice silent: `store.setVoiceMuted`, a gain after everything that listens to the output, so heard-tracking is unchanged) and `camera`. Saved through `convo_setup.patch` with the session's value as its base, and followed by this conversation at once: `answer_length` (`response_detail`), `spoken_updates`, `developer_mode`, `diagnostic_events`, `rejected_replies`. Never by voice: what the voice agent may do, consents, keys, addresses, providers, models, the speech gate.
 - Chats follow you: in a chat's own conversation the page sends `convo.work` when another chat is opened (as it always did across chats). The conversation, its memory and its audio stay with the chat it started in; `Realtime._work` then names the open chat, `convo_voice_tools.place` hands tasks to it, and the reply is told so for that turn. There is no "Use selected chat" button any more (`canRetarget` is always false; `convo.retarget` still exists). Settings → Advanced has one switch, "Keep one voice conversation for all chats" (`conversation_scope`), and shows the task place (`task_chat`) only with it on.

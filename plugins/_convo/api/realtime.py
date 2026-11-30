@@ -660,6 +660,14 @@ class Realtime(WsHandler):
             if data.get('action') == 'stop':
                 state.pop('interpret_pending', None)
                 return {'ok': True, 'stopped': await self._interpret_stop(sid, state, session)}
+            if data.get('action') == 'voice':
+                # Speak the translations, or show them only: from the next piece on (what is being said now is finished).
+                interpreter = state.get('interpreter')
+                if interpreter is None or type(data.get('on')) is not bool:
+                    return {'ok': False}
+                interpreter.voice = data['on']
+                await self._send(sid, state, session, '', 'interpret.state', on=True, mine=interpreter.mine, theirs=interpreter.theirs, voice=interpreter.voice)
+                return {'ok': True, 'voice': interpreter.voice}
             if data.get('action') != 'start':
                 raise ValueError('Unknown translation request')
             helper = self._helper('convo_interpreter')
@@ -668,7 +676,7 @@ class Realtime(WsHandler):
                 return {'ok': False, 'message': 'Choose two different languages to translate between.'}
             if state.get('interpreter') is not None:
                 return {'ok': False, 'message': 'Live translation is already on.'}
-            refusal = self._interpret_ask(state, mine, theirs)
+            refusal = self._interpret_ask(state, mine, theirs, voice=data.get('voice') is not False)
             return {'ok': not refusal, **({'message': refusal} if refusal else {'pending': True})}
         if event == 'convo.piece':
             # A piece of speech while translating (cut by the page at a tiny pause): memory only, translated in order.
@@ -678,7 +686,7 @@ class Realtime(WsHandler):
                 return {'ok': False, 'stale': True}
             if not (isinstance(audio, str) and 0 < len(audio) <= 4 * 1024 * 1024):
                 raise ValueError('Provide a bounded audio piece')
-            interpreter.add(audio)
+            interpreter.add(audio, overlap=data.get('overlap') is True)       # cut without a pause: it begins with the end of the piece before
             return {'ok': True}
         if event == 'convo.cut_in':
             # The page about a cut-in it held (webui/cut-in.js): it started at a pause, or it was stopped because the user kept talking
@@ -817,6 +825,11 @@ class Realtime(WsHandler):
             phrase = state["phrases"].get(phrase_id)
             if not phrase or phrase["turn"] != turn:
                 return {"ok": False}
+            if turn in state.get('interpret_turns', ()):
+                # A spoken translation: other people's words, never journalled. Its phrase is only counted off.
+                if data.get("status", "completed") == "completed" and phrase.get('generated_complete', True):
+                    state["phrases"].pop(phrase_id)
+                return {"ok": True}
             if data.get("status") == "started":
                 if not phrase.get("started"):
                     store.playback_started(session["id"], sid, session["epoch"], turn, phrase_id)
@@ -2087,6 +2100,8 @@ class Realtime(WsHandler):
             cut = connection.get('cut_in') if isinstance(connection, dict) else None
             if cut and turn == cut.get('turn') and kind.startswith('audio.'):
                 payload.setdefault('cut_in', cut['urgency'])      # held by the page until the user pauses (webui/cut-in.js)
+            if isinstance(connection, dict) and turn in connection.get('interpret_turns', ()) and kind.startswith('audio.'):
+                payload.setdefault('interpret', True)             # a spoken translation: started in a gap (webui/interpret-voice.js)
             await self.emit_to(sid, "convo.event", {"session_id": session["id"], "epoch": session["epoch"], "turn_id": turn, "type": kind, **payload})
 
     async def _speak(self, sid, state, session, turn, text, role):
@@ -2939,43 +2954,56 @@ class Realtime(WsHandler):
                     "Convo's settings (Conversation, live translation) first.")
         return ''
 
-    def _interpret_ask(self, state, mine, theirs):
-        """Translation between these two languages is to start at the next quiet moment (the watcher starts it): '' or why it cannot."""
+    def _interpret_ask(self, state, mine, theirs, voice=True):
+        """Translation between these two languages is to start at the next quiet moment (the watcher starts it): '' or why it cannot.
+        `voice`: the translations are spoken as well as shown (the default)."""
         refusal = self._interpret_refusal(state)
         if refusal:
             return refusal
-        state['interpret_pending'] = (mine, theirs)
+        state['interpret_pending'] = (mine, theirs, bool(voice))
         return ''
 
     async def _interpret_start(self, sid, state, session):
-        mine, theirs = state.pop('interpret_pending')
+        mine, theirs, voice = (tuple(state.pop('interpret_pending')) + (True,))[:3]
         helper = self._helper('convo_interpreter')
         refusal = self._interpret_refusal(state)
         if refusal:
             await self._send(sid, state, session, '', 'interpret.state', on=False, message=refusal)
             return
-        interpreter = state['interpreter'] = helper.Interpreter(mine, theirs, join=self._helper('convo_continuation').whole)
+        interpreter = state['interpreter'] = helper.Interpreter(mine, theirs, join=self._helper('convo_continuation').whole, voice=voice)
         self._stop_upkeep(state, session)
         state['task'] = asyncio.create_task(self._interpret(sid, state, session, interpreter))
-        self._mark('', 'interpret.start')
-        await self._send(sid, state, session, '', 'interpret.state', on=True, mine=mine, theirs=theirs)
+        self._mark('', 'interpret.start', voice=voice)
+        await self._send(sid, state, session, '', 'interpret.state', on=True, mine=mine, theirs=theirs, voice=voice)
 
     async def _interpret(self, sid, state, session, interpreter):
         """While translation is on: each piece (or the pieces waiting, joined) to the conversation model, its three lines read
-        (convo_interpreter.parse) and shown as a caption. Holds the floor (state['task']): notices, timers, cut-ins and upkeep wait."""
+        (convo_interpreter.parse) and shown as a caption. With the voice on, the translation is written first and handed to the
+        voice the moment its line is complete (`say_ready`), while the rest is still being written and the next piece is already
+        being translated (`_interpret_voice`). Holds the floor (state['task']): notices, timers, cut-ins and upkeep wait."""
         helper = self._helper('convo_interpreter')
         loop = asyncio.get_running_loop()
         failures = 0
+        lines = asyncio.Queue()
+        voice = asyncio.create_task(self._interpret_voice(sid, state, session, interpreter, lines))
         try:
             while state.get('interpreter') is interpreter and self._current(sid, state, session['epoch']):
                 audio, count = await interpreter.next()
+                speaking = interpreter.voice                    # for this piece: the order it was asked in
                 request = {'role': state['config']['roles']['conversation'], 'history': [], 'allow_tools': False, 'audio': audio,
                            'transcript': None, 'max_tokens': 400, 'system': interpreter.request_system(LATE_MARK)}
-                began, text = loop.time(), ''
+                began, text, said = loop.time(), '', False
                 try:
                     async for item in state['sidecar'].answer(self._pinned(state, request)):
                         if item.get('type') == 'text.delta':
                             text += item['text']
+                            if speaking and not said:
+                                ready = helper.say_ready(text)
+                                if ready is not None:
+                                    said = True
+                                    if ready:
+                                        self._mark('', 'interpret.say', seconds=round(loop.time() - began, 2))
+                                        lines.put_nowait((ready, helper.target(helper.parse(text)['language'], interpreter.mine, interpreter.theirs)))
                         if item.get('type') in ('tool.proposal', 'error') or len(text) > 2000:
                             break
                 except asyncio.CancelledError:
@@ -2989,15 +3017,58 @@ class Realtime(WsHandler):
                     continue
                 failures = 0
                 piece = interpreter.keep({**helper.parse(text), 'seconds': round(loop.time() - began, 2), 'joined': count})
+                if speaking and not said and piece['say']:
+                    lines.put_nowait((piece['say'], helper.target(piece['language'], interpreter.mine, interpreter.theirs)))
                 self._mark('', 'interpret.piece', seconds=piece['seconds'], joined=count)
                 await self._send(sid, state, session, '', 'interpret.piece', **piece)
         finally:
+            voice.cancel()
             if state.get('interpreter') is interpreter:
                 state['interpreter'] = None
                 try:
                     await self._send(sid, state, session, '', 'interpret.state', on=False)
                 except Exception:
                     pass
+
+    async def _interpret_voice(self, sid, state, session, interpreter, lines):
+        """Speaks the translations in order, each in its own language, beside the translating (one speech request at a time). Their
+        audio goes to the page marked `interpret`: it starts each one in a short gap in the speaker's speech and never stops one
+        that began (webui/interpret-voice.js). A translation of a word or so waits a moment for the next one in the same language
+        and is said with it (very short phrases come out in another voice). Nothing of it is stored: `interpret_turns` keeps the
+        playback acknowledgements out of the journal. A speech request that fails is left out; the caption is there."""
+        helper = self._helper('convo_interpreter')
+        turns = state.setdefault('interpret_turns', set())
+        role, waiting = None, None
+        while True:
+            text, language = waiting or await lines.get()
+            waiting = None
+            if not interpreter.voice:
+                continue                                        # switched off meanwhile: captions only
+            while len(text.split()) < helper.SPEAK_AT_LEAST:
+                try:
+                    more, other = await asyncio.wait_for(lines.get(), helper.SPEAK_WAIT)
+                except asyncio.TimeoutError:
+                    break
+                if other != language:
+                    waiting = (more, other)
+                    break
+                text = text + ' ' + more
+            turn = 'interpret-' + uuid.uuid4().hex
+            if len(turns) >= 256:
+                turns.clear()
+            turns.add(turn)
+            try:
+                if role is None:
+                    role = await self._notice_role(state)
+                accepted = self._helper('speech_providers').accepted_languages(role)
+                spoken = {**role, 'language': language if accepted is None or language in accepted else ''}
+                interpreter.spoken += 1
+                self._mark('', 'interpret.voice', language=spoken['language'] or '-', chars=len(text))
+                await self._say(sid, state, session, turn, text, spoken)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self._mark('', 'interpret.voice_error', error=type(error).__name__)
 
     async def _interpret_stop(self, sid, state, session):
         interpreter, task = state.get('interpreter'), state.get('task')

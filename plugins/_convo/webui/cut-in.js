@@ -61,3 +61,43 @@ export class CutIn {
     over(turn = '') { if (!turn || this.current?.turn === turn) this.current = null; }
     holding() { return this.current?.state === 'held'; }
 }
+
+// Spoken translations (helpers/convo_interpreter.py, stage 3): their audio events arrive marked `interpret`, one turn per translation, in
+// order. Each translation starts in a short gap in what the microphone hears (the same PAUSE), or after TRANSLATION_HOLD seconds when
+// the speaker does not pause; once it has begun it is never stopped by the speaker carrying on (an interpreter keeps going), and the
+// next one waits its own turn. Stop (`clear`) drops what has not begun.
+export const TRANSLATION_HOLD = 2.5;
+
+export class PauseQueue {
+    constructor({ play, speaking, clock = () => (globalThis.performance?.now?.() ?? Date.now()) / 1000 }) {
+        Object.assign(this, { play, speaking, clock });
+        this.items = [];                                  // { turn, epoch, events, since, playing }
+    }
+    // An audio event: true when it is a translation's (held or played on), false for any other.
+    offer(event) {
+        if (!event || !event.interpret || !String(event.type || '').startsWith('audio.')) return false;
+        const turn = String(event.turn_id || '');
+        let item = this.items.find(found => found.turn === turn && found.epoch === event.epoch);
+        if (!item) {
+            item = { turn, epoch: event.epoch, events: [], since: this.clock(), playing: false };
+            this.items.push(item);
+            if (this.items.length > 16) this.items = this.items.filter(found => !found.playing).concat(this.items.filter(found => found.playing).slice(-4));
+        }
+        if (item.playing) this.play(event); else { item.events.push(event); this.tick(); }
+        return true;
+    }
+    // Called often and on every offer: the oldest translation that has not begun starts in a gap, or when it has waited long enough.
+    tick() {
+        const item = this.items.find(found => !found.playing);
+        if (!item) return;
+        const heard = this.speaking() || {};
+        if (heard.open && (heard.silence || 0) < PAUSE && this.clock() - item.since < TRANSLATION_HOLD) return;
+        item.playing = true;
+        const events = item.events; item.events = [];
+        for (const event of events) this.play(event);
+        const next = this.items.find(found => !found.playing);
+        if (next) next.since = Math.max(next.since, this.clock() - TRANSLATION_HOLD + PAUSE);     // not in the same breath as the one before
+    }
+    waiting() { return this.items.some(found => !found.playing); }
+    clear() { this.items = []; }
+}

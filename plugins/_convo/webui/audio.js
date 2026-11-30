@@ -186,6 +186,9 @@ export const END_OF_TURN_RANGE = Object.freeze([.5, 2]);
 export const PIECE_PAUSE = .2;
 export const PIECE_MIN = 1.5;
 export const PIECE_MAX = 5;
+// A piece cut at PIECE_MAX without a pause may end inside a phrase ("twenty past | six"): the next piece then begins with the last
+// PIECE_OVERLAP seconds of it (`lastTurn.overlapped`), so the phrase is heard whole once, and the interpreter is told not to say it twice.
+export const PIECE_OVERLAP = 1;
 export const clampEndOfTurn = value => { const n = Number(value); return Number.isFinite(n) ? Math.max(END_OF_TURN_RANGE[0], Math.min(END_OF_TURN_RANGE[1], n)) : END_OF_TURN_SECONDS; };
 
 export class SpeechBoundary {
@@ -201,6 +204,7 @@ export class SpeechBoundary {
         const limit = Math.floor(maximum * rate);
         this.limit = Number.isFinite(limit) ? Math.max(1, limit) : Infinity;
         this.lastTurn = null;
+        this.carried = false; this.openedOverlapped = false;
         this.reset();
     }
     reset() { this.chunks = []; this.samples = 0; this.duration = 0; this.silence = 0; this.speech = 0; this.admitted = false; this.lastProbe = 0; this.onsetAt = 0; this.voicedAt = 0; this.ring = []; this.ringDuration = 0; this.preRolled = 0; this.probeEvery = this.cadence; }
@@ -228,7 +232,12 @@ export class SpeechBoundary {
         const duration = chunk.length / this.rate;
         if (!this.chunks.length && !voiced) { this.remember(raw); return; }
         const opening = !this.chunks.length;
-        if (opening) { this.onsetAt = this.clock(); this.prepend(chunk.length); chunk = raw; }
+        if (opening) {
+            this.onsetAt = this.clock();
+            if (this.carried && !this.pieces()) { this.ring = []; this.ringDuration = 0; }      // translation ended meanwhile: an ordinary turn
+            this.openedOverlapped = this.carried && this.ring.length > 0; this.carried = false;
+            this.prepend(chunk.length); chunk = raw;
+        }
         this.chunks.push(chunk);
         if (opening) this.fadeIn();
         if (voiced) this.voicedAt = this.clock();
@@ -249,16 +258,18 @@ export class SpeechBoundary {
         if (this.samples >= this.limit || this.silence >= end || (pieces && this.duration >= PIECE_MAX)) {
             const chunks = this.chunks;
             const admitted = this.admitted;
-            this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: this.samples >= this.limit, voiced: this.speech, preRolled: this.preRolled };
-            this.reset();
+            const forced = pieces && this.silence < end && this.samples < this.limit;        // a piece cut without a pause
+            this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: this.samples >= this.limit, voiced: this.speech, preRolled: this.preRolled, overlapped: this.openedOverlapped };
+            this.reset(); this.openedOverlapped = false;
+            if (forced && admitted) this.carry(chunks);
             if (admitted) this.onTurn(chunks);
         }
     }
     // The utterance ends here (the microphone was let go of): what it holds is completed as a turn when it was admitted, else dropped.
     finish() {
         const chunks = this.chunks, admitted = this.admitted;
-        if (chunks.length) this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: false, voiced: this.speech, preRolled: this.preRolled };
-        this.reset();
+        if (chunks.length) this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: false, voiced: this.speech, preRolled: this.preRolled, overlapped: this.openedOverlapped };
+        this.reset(); this.openedOverlapped = false; this.carried = false;
         if (admitted) this.onTurn(chunks);
         return admitted;
     }
@@ -268,7 +279,15 @@ export class SpeechBoundary {
     // Seconds from the first voiced sample of the open utterance to the end of the newest block (pre-roll is not speech).
     spokenFor() { return this.chunks.length ? Math.max(0, this.duration - this.preRolled) : 0; }
     // The pre-roll: the most recent not-yet-voiced blocks (whole blocks, at least `preRoll` seconds when available), ungated.
+    // The end of a piece cut without a pause, kept as the start of the next one (it is prepended like a pre-roll: not counted as speech).
+    carry(chunks) {
+        const kept = [];
+        let seconds = 0;
+        for (let index = chunks.length - 1; index >= 0 && seconds + chunks[index].length / this.rate <= PIECE_OVERLAP; index--) { kept.unshift(chunks[index]); seconds += chunks[index].length / this.rate; }
+        this.ring = kept; this.ringDuration = seconds; this.carried = kept.length > 0;
+    }
     remember(chunk) {
+        if (this.carried) { this.carried = false; this.ring = []; this.ringDuration = 0; }       // a pause came after all: nothing to repeat
         if (!(this.preRoll > 0)) return;
         let allowed = true;
         try { allowed = this.allowPreRoll() !== false; } catch {}

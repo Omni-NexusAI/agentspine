@@ -92,6 +92,7 @@ install();
       <span class="material-symbols-outlined" aria-hidden="true">translate</span>
       <strong x-text="$store.convo.interpreting ? ('Translating · ' + $store.convo.interpretMine + ' ⇄ ' + $store.convo.interpretTheirs) : ($store.convo.interpretWaiting ? 'Translation starts in a moment…' : 'Translation')"></strong>
       <button type="button" class="button" @click="$store.convo.captionsLarge = !$store.convo.captionsLarge" :aria-pressed="$store.convo.captionsLarge ? 'true' : 'false'" x-text="$store.convo.captionsLarge ? 'Smaller' : 'Larger'"></button>
+      <button type="button" class="button" x-show="$store.convo.interpreting" @click="$store.convo.speakTranslations(!$store.convo.interpretVoice)" :aria-pressed="$store.convo.interpretVoice ? 'true' : 'false'" :title="$store.convo.interpretVoice ? 'Translations are spoken aloud. Click to show them only.' : 'Translations are shown only. Click to have them spoken aloud.'" x-text="$store.convo.interpretVoice ? 'Spoken' : 'Silent'"></button>
       <button type="button" class="button" x-show="$store.convo.interpreting || $store.convo.interpretWaiting" @click="$store.convo.stopInterpreting()">Stop</button>
     </div>
     <p class="convo-hint" role="status" x-show="$store.convo.interpretNote" x-text="$store.convo.interpretNote"></p>
