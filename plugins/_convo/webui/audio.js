@@ -181,6 +181,14 @@ export const OVERLAP_PROBE_SECONDS = .5;
 // Silence that ends a turn: the setting `end_of_turn_seconds` (0.5-2.0, default 0.9), live per device (sound panel).
 export const END_OF_TURN_SECONDS = .9;
 export const END_OF_TURN_RANGE = Object.freeze([.5, 2]);
+// Live translation (helpers/convo_interpreter.py): while `pieces()` says so, speech is cut into pieces at a tiny pause once a piece has
+// PIECE_MIN seconds, and at PIECE_MAX seconds whatever comes; no probes are taken. Each piece is completed like a turn (onTurn).
+export const PIECE_PAUSE = .2;
+export const PIECE_MIN = 1.5;
+export const PIECE_MAX = 5;
+// A piece cut at PIECE_MAX without a pause may end inside a phrase ("twenty past | six"): the next piece then begins with the last
+// PIECE_OVERLAP seconds of it (`lastTurn.overlapped`), so the phrase is heard whole once, and the interpreter is told not to say it twice.
+export const PIECE_OVERLAP = 1;
 export const clampEndOfTurn = value => { const n = Number(value); return Number.isFinite(n) ? Math.max(END_OF_TURN_RANGE[0], Math.min(END_OF_TURN_RANGE[1], n)) : END_OF_TURN_SECONDS; };
 
 export class SpeechBoundary {
@@ -188,13 +196,15 @@ export class SpeechBoundary {
     // `allowPreRoll()`: false while audio before an utterance may hold the assistant's own voice (echo protection Off, during playback
     // and its tail); the ring is then emptied, so no pre-roll reaches back into that time.
     constructor({ rate, maximum = 20, onStart, onTurn, onProbe = () => {}, clock = () => globalThis.performance?.now?.() ?? Date.now(),
-        minVoiced = MIN_VOICED_SECONDS, preRoll = PRE_ROLL_SECONDS, probeEvery = PROBE_SECONDS, endOfTurn = END_OF_TURN_SECONDS, allowPreRoll = () => true }) {
-        Object.assign(this, { rate, maximum, onStart, onTurn, onProbe, clock, minVoiced, preRoll, cadence: probeEvery, allowPreRoll });
+        minVoiced = MIN_VOICED_SECONDS, preRoll = PRE_ROLL_SECONDS, probeEvery = PROBE_SECONDS, endOfTurn = END_OF_TURN_SECONDS, allowPreRoll = () => true,
+        pieces = () => false }) {
+        Object.assign(this, { rate, maximum, onStart, onTurn, onProbe, clock, minVoiced, preRoll, cadence: probeEvery, allowPreRoll, pieces });
         this.endSilence = clampEndOfTurn(endOfTurn);
         // The longest turn, counted in whole samples so the cut is exact (see push). Not a number: never cut by length.
         const limit = Math.floor(maximum * rate);
         this.limit = Number.isFinite(limit) ? Math.max(1, limit) : Infinity;
         this.lastTurn = null;
+        this.carried = false; this.openedOverlapped = false;
         this.reset();
     }
     reset() { this.chunks = []; this.samples = 0; this.duration = 0; this.silence = 0; this.speech = 0; this.admitted = false; this.lastProbe = 0; this.onsetAt = 0; this.voicedAt = 0; this.ring = []; this.ringDuration = 0; this.preRolled = 0; this.probeEvery = this.cadence; }
@@ -222,7 +232,12 @@ export class SpeechBoundary {
         const duration = chunk.length / this.rate;
         if (!this.chunks.length && !voiced) { this.remember(raw); return; }
         const opening = !this.chunks.length;
-        if (opening) { this.onsetAt = this.clock(); this.prepend(chunk.length); chunk = raw; }
+        if (opening) {
+            this.onsetAt = this.clock();
+            if (this.carried && !this.pieces()) { this.ring = []; this.ringDuration = 0; }      // translation ended meanwhile: an ordinary turn
+            this.openedOverlapped = this.carried && this.ring.length > 0; this.carried = false;
+            this.prepend(chunk.length); chunk = raw;
+        }
         this.chunks.push(chunk);
         if (opening) this.fadeIn();
         if (voiced) this.voicedAt = this.clock();
@@ -234,23 +249,27 @@ export class SpeechBoundary {
             this.admitted = true;
             this.onStart();
         }
-        if (this.admitted && this.duration - this.lastProbe >= this.probeEvery && this.samples < this.limit && this.silence < this.endSilence) {
+        const pieces = !!this.pieces();
+        const end = pieces && this.duration >= PIECE_MIN ? PIECE_PAUSE : this.endSilence;
+        if (!pieces && this.admitted && this.duration - this.lastProbe >= this.probeEvery && this.samples < this.limit && this.silence < this.endSilence) {
             this.lastProbe = this.duration;
             this.onProbe(this.chunks.slice()); // One bounded completed WAV snapshot, not a user turn.
         }
-        if (this.samples >= this.limit || this.silence >= this.endSilence) {
+        if (this.samples >= this.limit || this.silence >= end || (pieces && this.duration >= PIECE_MAX)) {
             const chunks = this.chunks;
             const admitted = this.admitted;
-            this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: this.samples >= this.limit, voiced: this.speech, preRolled: this.preRolled };
-            this.reset();
+            const forced = pieces && this.silence < end && this.samples < this.limit;        // a piece cut without a pause
+            this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: this.samples >= this.limit, voiced: this.speech, preRolled: this.preRolled, overlapped: this.openedOverlapped };
+            this.reset(); this.openedOverlapped = false;
+            if (forced && admitted) this.carry(chunks);
             if (admitted) this.onTurn(chunks);
         }
     }
     // The utterance ends here (the microphone was let go of): what it holds is completed as a turn when it was admitted, else dropped.
     finish() {
         const chunks = this.chunks, admitted = this.admitted;
-        if (chunks.length) this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: false, voiced: this.speech, preRolled: this.preRolled };
-        this.reset();
+        if (chunks.length) this.lastTurn = { onsetAt: this.onsetAt, voicedAt: this.voicedAt, endedAt: this.clock(), duration: this.duration, cut: false, voiced: this.speech, preRolled: this.preRolled, overlapped: this.openedOverlapped };
+        this.reset(); this.openedOverlapped = false; this.carried = false;
         if (admitted) this.onTurn(chunks);
         return admitted;
     }
@@ -260,7 +279,15 @@ export class SpeechBoundary {
     // Seconds from the first voiced sample of the open utterance to the end of the newest block (pre-roll is not speech).
     spokenFor() { return this.chunks.length ? Math.max(0, this.duration - this.preRolled) : 0; }
     // The pre-roll: the most recent not-yet-voiced blocks (whole blocks, at least `preRoll` seconds when available), ungated.
+    // The end of a piece cut without a pause, kept as the start of the next one (it is prepended like a pre-roll: not counted as speech).
+    carry(chunks) {
+        const kept = [];
+        let seconds = 0;
+        for (let index = chunks.length - 1; index >= 0 && seconds + chunks[index].length / this.rate <= PIECE_OVERLAP; index--) { kept.unshift(chunks[index]); seconds += chunks[index].length / this.rate; }
+        this.ring = kept; this.ringDuration = seconds; this.carried = kept.length > 0;
+    }
     remember(chunk) {
+        if (this.carried) { this.carried = false; this.ring = []; this.ringDuration = 0; }       // a pause came after all: nothing to repeat
         if (!(this.preRoll > 0)) return;
         let allowed = true;
         try { allowed = this.allowPreRoll() !== false; } catch {}
@@ -591,14 +618,14 @@ export class AudioSession {
     // keep "listening" to nothing; restart: true offers a restart) and 'unmuted'.
     constructor({ onStart, onTurn, onProbe = () => {}, onError, maximum, deviceId, onLevel = () => {}, echoGuard = 'adaptive', echoState = null, onEchoMetric = () => {}, onPlaybackState = () => {},
                   duck = {}, stuckMs = STUCK_PHRASE_MS, resumeWaitMs = RESUME_WAIT_MS, sound = {}, onMeter = () => {}, onMicrophone = () => {},
-                  page = null, processing = null, onOutput = () => {}, muted = false, voiceMuted = false }) {
+                  page = null, processing = null, onOutput = () => {}, muted = false, voiceMuted = false, pieces = () => false }) {
         this.voiceMuted = !!voiceMuted;                    // the assistant's voice is silent (its replies still appear as text)
         // page: the page's one output (PageAudio); without it this session owns a context of its own (tests, older callers).
         // processing: the microphone's echoCancellation / noiseSuppression / autoGainControl (captureProcessing); default all on.
         // onOutput receives {message} when the chosen output device went away or came back.
         // muted: start with the microphone off (setMuted); a conversation that was muted before a chat switch stays muted.
         this.muted = !!muted;
-        Object.assign(this, { onStart, onTurn, onProbe, onError, maximum, deviceId, onLevel, echoState, onEchoMetric, onPlaybackState, stuckMs, resumeWaitMs, onMeter, onMicrophone, page, onOutput });
+        Object.assign(this, { onStart, onTurn, onProbe, onError, maximum, deviceId, onLevel, echoState, onEchoMetric, onPlaybackState, stuckMs, resumeWaitMs, onMeter, onMicrophone, page, onOutput, pieces });
         this.processing = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(processing || {}) };
         this.underruns = 0; this.rawTap = null;
         this.gateDb = clampGateDb(sound?.noise_gate_db ?? GATE_DEFAULT_DB);
@@ -657,7 +684,7 @@ export class AudioSession {
             // (pre_roll_s), read when they are taken. The 16 kHz upload is resampled once per block (TurnEncoder).
             this.encoder = new TurnEncoder(this.context.sampleRate);
             this.boundary = new SpeechBoundary({ rate: this.context.sampleRate, maximum: this.maximum, onStart: this.onStart, endOfTurn: this.endOfTurn,
-                allowPreRoll: () => this.echoGuard !== 'off' || !this.playbackNow(),
+                allowPreRoll: () => this.echoGuard !== 'off' || !this.playbackNow(), pieces: () => this.pieces(),
                 onTurn: chunks => this.onTurn(this.encoder.encode(chunks, true), { voiced_s: round3(this.boundary.lastTurn?.voiced || 0), pre_roll_s: round3(this.boundary.lastTurn?.preRolled || 0) }),
                 onProbe: chunks => this.onProbe(this.encoder.encode(chunks, false), { voiced_s: round3(this.boundary.speech), pre_roll_s: round3(this.boundary.preRolled) }) });
             this.watchMicrophone();
