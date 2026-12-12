@@ -38,6 +38,16 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         with patch.object(convo_setup, 'patch', side_effect=convo_setup.store.Conflict('Settings changed in another view.')):
             self.assertEqual((await self.call(action='setup_patch', changes=[]))['code'], 'conflict')
 
+    async def test_key_remove_routes_one_role_and_revision_without_returning_secrets(self):
+        with patch.object(convo_setup, 'key_remove', return_value={'ok': True, 'revision': 'r2'}) as remove:
+            self.assertEqual(await self.call(action='key_remove', role='conversation', revision='r1'),
+                             {'ok': True, 'revision': 'r2'})
+        remove.assert_called_once_with('conversation', 'r1')
+        with patch.object(convo_setup, 'key_remove', side_effect=OSError('private test data')):
+            result = await self.call(action='key_remove', role='conversation', revision='r1')
+        self.assertEqual(result, {'ok': False, 'code': 'key_remove_failed',
+                                  'error': 'Convo could not remove the saved key.'})
+
     async def test_the_owned_actions_refuse_with_a_typed_reason_and_touch_nothing_without_a_host(self):
         # Outside a host (no key store, no provider, no decider address) each refuses with a typed code; none writes settings.
         with patch.object(convo_setup, 'save', side_effect=AssertionError('no settings write')), \

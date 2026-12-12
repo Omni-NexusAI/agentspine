@@ -94,14 +94,28 @@ def host_key(role):
 def normalize(config):
     """Derive the runtime endpoint from the chosen provider, before validation, on every settings write: with a provider,
     `roles.conversation.url` is its API base override or its own base ('' for one Convo cannot use, so no address is
-    invented); without one (''), the URL stays exactly as entered. Older code keeps reading `url`. A cloud base therefore
-    needs the role's remote consent, which validation enforces as for any endpoint."""
+    invented); without one (''), the URL stays exactly as entered. Older code keeps reading `url`."""
     role = ((config or {}).get('roles') or {}).get('conversation')
     if isinstance(role, dict) and role.get('provider'):
         url = resolve_url(role)
         if role.get('url') != url:
             role['url'] = url
     return config
+
+
+def authorize(role):
+    """For a request, use the selected provider's base as consent for that exact conversation URL."""
+    from .convo_contract import local_host
+
+    url = role.get('url')
+    if role.get('provider') and url and url == resolve_url(role):
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if host and not local_host(host):
+            return {**role, 'remote': True}
+    return role
 
 
 def _host(url):
@@ -304,12 +318,12 @@ async def audio_probe(request):
         return _refuse('not_configured', 'Accepts audio input is off, so Convo sends this model transcripts, not audio.')
     if _voice_active():
         return _refuse('busy', 'End the Convo voice session before testing audio input.')
-    label = PROVIDERS[provider]['label'] if provider else 'this endpoint'
+    label = PROVIDERS.get(provider, {}).get('label', provider or 'this endpoint')
     _probing = True
     try:
         private = convo_setup.attach_keys(config)['roles']['conversation']
         try:
-            url, headers = endpoint(private), credentials(private)
+            url, headers = endpoint(authorize(private)), credentials(private)
         except ContractError as exc:
             return _refuse('invalid', str(exc))
         body = {'model': role['model'], 'max_tokens': 16, 'temperature': 0, 'stream': False, 'messages': [

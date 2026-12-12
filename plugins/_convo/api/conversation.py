@@ -75,6 +75,14 @@ class Conversation(ApiHandler):
                 return {'ok': False, 'error': str(exc)[:300]}
             except Exception as exc:
                 return {'ok': False, 'error': net.describe(exc, contract.endpoint(role))[:300]}
+        if action == 'key_remove':
+            setup = importlib.import_module(m.__package__ + '.convo_setup')
+            try:
+                return setup.key_remove(input.get('role'), input.get('revision'))
+            except setup.store.Conflict as exc:
+                return {'ok': False, 'code': 'conflict', 'error': str(exc)}
+            except Exception:
+                return {'ok': False, 'code': 'key_remove_failed', 'error': 'Convo could not remove the saved key.'}
         if action in {'setup_read', 'setup_save', 'setup_patch', 'discover', 'connection_test', 'key_rebind', 'key_reveal', 'tls_accept', 'tls_forget',
                       'import_preview', 'import_apply', 'runtime_start', 'runtime_stop'}:
             setup = importlib.import_module(m.__package__ + '.convo_setup')

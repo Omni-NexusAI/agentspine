@@ -201,8 +201,12 @@ def local_host(host):
 
 def endpoint(value):
     url = value.get("url", "").rstrip("/")
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    try:
+        parsed = urlsplit(url)
+        parsed.port  # urlsplit checks the port only when it is accessed.
+    except ValueError:
+        raise ContractError("Configure an explicit HTTP(S) endpoint with a valid host and port") from None
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
         raise ContractError("Configure an explicit HTTP(S) endpoint without embedded credentials")
     local = local_host(parsed.hostname)
     if not local and not value.get("remote", False):
@@ -351,14 +355,14 @@ def validate_settings(value):
     for field in ("url", "token_env"):
         if not isinstance(result["sidecar"].get(field, ""), str):
             raise ContractError("Invalid sidecar field")
-    for role in result["roles"].values():
+    for name, role in result["roles"].items():
         if not isinstance(role, dict) or type(role.get("remote", False)) is not bool:
             raise ContractError("Invalid role configuration")
         for field in ("url", "model", "voice", "token_env", "instructions", "tuning_profile"):
             if not isinstance(role.get(field, ""), str) or len(role.get(field, "")) > 2000:
                 raise ContractError("Invalid provider field: " + field)
         Capabilities.parse(role.get("capabilities", {}))
-        if role.get("url"):
+        if name != "conversation" and role.get("url"):
             endpoint(role)
     endpoint(result["sidecar"])
     if "saved" in result["roles"]["tts"]:
@@ -477,6 +481,8 @@ def _validate_hotkeys(value):
 
 def _validate_providers(result):
     """Provider, decider and drafting settings. Each is additive: empty or default values keep the previous behaviour."""
+    from . import convo_model_catalog
+
     if not isinstance(result["voice_message_draft"], str) or result["voice_message_draft"] not in VOICE_MESSAGE_DRAFT:
         raise ContractError("Voice message drafting must be one of: " + ", ".join(VOICE_MESSAGE_DRAFT))
     conversation, classifier, tts = result["roles"]["conversation"], result["roles"]["classifier"], result["roles"]["tts"]
@@ -491,7 +497,12 @@ def _validate_providers(result):
         if not isinstance(api_base, str) or len(api_base) > 2000:
             raise ContractError("Invalid provider field: api_base")
         if api_base:
-            endpoint({"url": api_base, "remote": role.get("remote", False)})
+            candidate = {**role, "url": api_base.strip().rstrip("/")}
+            endpoint(convo_model_catalog.authorize(candidate) if name == "Conversation" else candidate)
+    # The saved runtime URL may belong to a previous provider. Derive the current one before checking it.
+    convo_model_catalog.normalize(result)
+    if conversation.get("url"):
+        endpoint(convo_model_catalog.authorize(conversation))
     window = classifier.get("context_window", 8192)
     if type(window) is not int or not CONTEXT_WINDOW[0] <= window <= CONTEXT_WINDOW[1]:
         raise ContractError("Classifier context window must be a whole number from 1024 to 1000000")

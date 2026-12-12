@@ -461,12 +461,9 @@ export function modelRoleSetup(role, spec) {
             if (!this.config || !(role in (this.keys || {}))) return false;
             const ui = view(this);
             await this[n('Flush')]();
-            const value = this.keys[role];
             try {
-                const result = await this.api('setup_save', { revision: this.revision, config: JSON.parse(this.baseline), keys: { [role]: value } });
-                if (this.keys[role] === value) delete this.keys[role];
-                this.adopt(result);
-                ui.keyNote = value ? 'Convo’s key saved for this address.' : 'Convo’s saved key was removed.';
+                if (!await this.saveKey(role)) return false;
+                ui.keyNote = 'Convo’s key saved for this address.';
                 return true;
             } catch (error) { ui.keyNote = error?.message || 'The key was not saved.'; return false; }
         },
@@ -478,8 +475,8 @@ export function modelRoleSetup(role, spec) {
             if (!this[n('UsesHostKey')]() || current.token_env || !(current.api_base || '').trim() || info.url === info.base) return '';
             return `Agent Zero’s ${info.label} key will be sent to ${hostnameOf(info.url) || info.url}. Choose Convo’s own key as the key source if that address should not receive it.`;
         },
-        // The address is the consent: there is no switch. An address outside this machine and its network is said in one line,
-        // and the stored `remote` flag (which the server still requires, and an older Convo reads) follows the address.
+        // The address is the consent. The conversation provider authorizes its own address on the server;
+        // endpoint-only and classifier configurations still use the stored flag.
         RemoteNeeded() {
             const hostname = hostnameOf(this[n('Url')]());
             return !!hostname && !isLocalHost(hostname);
@@ -494,6 +491,7 @@ export function modelRoleSetup(role, spec) {
             const current = this[n('Role')]();
             if (!this.config || !current) return false;
             const needed = this[n('RemoteNeeded')]();
+            if (role === 'conversation' && current.provider && needed) return false;
             if (needed === (current.remote === true)) return false;
             if (!needed) {
                 const saved = this[n('Saved')]();
@@ -508,7 +506,7 @@ export function modelRoleSetup(role, spec) {
         CanCopyKey() {
             const current = this[n('Role')]();
             return this[n('UsesHostKey')]() && !current.token_env && !!this[n('HostStore')]() && !this[n('HasHostKey')]()
-                && !!this.credentials?.[role] && (current.provider || '') === (this[n('Saved')]().provider || '');
+                && !!this.savedKeys?.[role] && (current.provider || '') === (this[n('Saved')]().provider || '');
         },
         // Convo's saved key into Agent Zero's EMPTY slot for the saved provider, server-side: it never overwrites a key, never
         // comes back to the page, and Convo keeps its own copy.

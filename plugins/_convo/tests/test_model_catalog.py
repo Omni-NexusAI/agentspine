@@ -130,13 +130,37 @@ class Normalize(unittest.TestCase):
                        {'roles': {'conversation': {'url': 'https://openrouter.ai/api/v1', 'remote': True, 'model': 'g'}}}):
             self.assertEqual(setup_store.normalize(json.loads(json.dumps(legacy))), validate_settings(json.loads(json.dumps(legacy))), legacy)
 
-    def test_a_cloud_provider_is_stored_only_with_remote_consent_and_then_reaches_its_own_base(self):
-        with self.assertRaisesRegex(ContractError, 'remote'):
-            setup_store.normalize({'roles': {'conversation': {'provider': 'google', 'model': 'gemini-2.5-flash'}}})
-        stored = setup_store.normalize({'roles': {'conversation': {'provider': 'google', 'model': 'gemini-2.5-flash', 'remote': True}}})
-        self.assertEqual(stored['roles']['conversation']['url'], catalog.PROVIDERS['google']['base'])
-        local = setup_store.normalize({'roles': {'conversation': {'provider': 'other', 'api_base': 'http://host.docker.internal:8080/v1'}}})
-        self.assertEqual(local['roles']['conversation']['url'], 'http://host.docker.internal:8080/v1')      # local: no consent needed
+    def test_selected_provider_authorizes_only_the_resolved_conversation_endpoint(self):
+        for provider, api_base, url, remote in (
+            ('llama_cpp', '', 'http://host.docker.internal:8080/v1', False),
+            ('llama_cpp', 'http://192.168.0.20:4000/v1', 'http://192.168.0.20:4000/v1', False),
+            ('other', 'http://llama-server:8080/v1', 'http://llama-server:8080/v1', False),
+            ('google', '', catalog.PROVIDERS['google']['base'], True),
+            ('local_router', 'https://router.example/v1/', 'https://router.example/v1', True),
+        ):
+            with self.subTest(provider=provider, api_base=api_base):
+                raw = {'roles': {'conversation': {'provider': provider, 'api_base': api_base,
+                                                 'url': 'https://previous.example/v1'}}}
+                for config in (validate_settings(raw), setup_store.normalize(raw)):
+                    role = config['roles']['conversation']
+                    self.assertEqual(role['url'], url)
+                    self.assertFalse(role['remote'])
+                    self.assertEqual(catalog.authorize(role)['remote'], remote)
+                    self.assertFalse(catalog.authorize({**role, 'url': 'https://different.example/v1'})['remote'])
+                    self.assertFalse(config['remote_ambient_consent'])
+
+    def test_existing_url_controls_still_apply(self):
+        for address in ('http://public.example/v1', 'https://name@public.example/v1',
+                        'https://public.example/v1?query=value', 'http://host.docker.internal:bad/v1'):
+            with self.subTest(address=address), self.assertRaises(ContractError):
+                setup_store.normalize({'roles': {'conversation': {'provider': 'other', 'api_base': address}}})
+        for role, spec in (
+            ('conversation', {'url': 'https://public.example/v1'}),
+            ('classifier', {'api_base': 'https://public.example/v1'}),
+            ('tts', {'url': 'https://public.example/v1'}),
+        ):
+            with self.subTest(role=role), self.assertRaisesRegex(ContractError, 'opt-in'):
+                setup_store.normalize({'roles': {role: spec}})
 
 
 class Readiness(unittest.TestCase):

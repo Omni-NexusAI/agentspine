@@ -27,6 +27,8 @@ def settings():
     from helpers import plugins
     raw = plugins.get_plugin_config("_convo") or {}
     config = validate_settings(raw.get("convo", {}))
+    from .convo_model_catalog import authorize
+    config["roles"]["conversation"] = authorize(config["roles"]["conversation"])
     from .convo_setup import attach_keys
     config = attach_keys(config)
     if plugins.get_toggle_state("_convo") == "disabled":
