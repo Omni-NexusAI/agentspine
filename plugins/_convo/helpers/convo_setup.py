@@ -225,10 +225,11 @@ def read():
     from .speech_providers import describe
     from .convo_system_one import decider_reference
     speech = describe(config)
-    return {'ok': True, 'config': config, 'revision': revision, 'credentials': key_states,
+    saved_keys, key_bound = _saved_key_state()
+    return {'ok': True, 'config': config, 'revision': revision, 'credentials': key_states, 'saved_keys': saved_keys,
             'decision_backends': registered_backends(), 'providers': speech['providers'], 'native': speech['native'], 'decider_reference': decider_reference(config),
             'classifier_catalog': convo_classifier_catalog.catalog(), 'readiness': checks, 'runtime': runtime, 'studio_admission': admission,
-            'network': convo_net.network(), 'certificates': _certificates(config), 'key_bound': _key_bound(config)}
+            'network': convo_net.network(), 'certificates': _certificates(config), 'key_bound': key_bound}
 
 
 def save(config, revision, keys=None):
@@ -703,6 +704,11 @@ async def discover(name, provider=None, check=False, draft_key=None):
         config = store.normalize(config)
     role = attach_keys(config)['roles'][name]
     _draft_key(role, draft_key)
+    if name == 'conversation':
+        from .convo_model_catalog import authorize
+        request_role = authorize(role)
+    else:
+        request_role = role
     if name == 'classifier' and role.get('provider'):
         # Model discovery asks the provider's OpenAI-style base (/v1/models), a decision model's server included.
         from .convo_classifier_catalog import resolve_base
@@ -718,7 +724,7 @@ async def discover(name, provider=None, check=False, draft_key=None):
         verification = {'state': 'unavailable', 'message': 'No connection checked.'}
         url, failure = '', None
         try:
-            url, headers = endpoint(role), credentials(role)
+            url, headers = endpoint(request_role), credentials(request_role)
             data = await _get(url + '/models', headers)
             result['models'] = _options(data, ('data', 'models', 'available_models'))
             model = role.get('model') or ''
@@ -784,6 +790,33 @@ def _login_set():
         return False
 
 
+def key_remove(name, revision):
+    """Delete only one Convo-owned key and its binding, with the same revision guard as Save."""
+    if name not in ROLES or not isinstance(revision, str):
+        raise ValueError('A model role and settings revision are required.')
+    with store.lock():
+        path = store.config_path()
+        current = store.read(path)
+        if store.settings_revision(current) != revision:
+            raise store.Conflict('Settings changed in another view. Reload before removing the key.')
+        manager = _secrets()
+        previous = manager.read_secrets_raw()
+        values = dict(manager.load_secrets())
+        key = _key_name(name)
+        if not values.pop(key, None):
+            raise ValueError('Convo has no saved key for this card.')
+        values.pop(key + '_URL', None)
+        try:
+            _save_secrets(manager, values)
+            saved = store.transaction(path, lambda latest: {
+                **latest, '_convo_write_epoch': int(latest.get('_convo_write_epoch', 0)) + 1,
+            }, revision)
+        except Exception:
+            manager.save_secrets(previous)
+            raise
+    return {'ok': True, 'revision': store.settings_revision(saved)}
+
+
 def key_reveal(name):
     """The eye on a key field: Convo's own saved key for one card, on this explicit request only. With an Agent Zero login set it
     is the whole key. Without one, anyone who can open the page could ask, so only its last four characters are returned
@@ -818,14 +851,16 @@ def tls_forget(url):
     return {'ok': True, 'certificate': None}
 
 
-def _key_bound(config):
-    """Per card with a saved Convo key: the address that key is bound to (the card offers "Use it for this address" when its
-    address is now another). Addresses only; never a key."""
+def _saved_key_state():
+    """Presence and bindings of Convo-owned keys, including keys bound to a different address."""
     try:
         saved = _secrets().load_secrets()
     except Exception:
-        return {}
-    return {name: saved[_key_name(name) + '_URL'] for name in ROLES if saved.get(_key_name(name)) and saved.get(_key_name(name) + '_URL')}
+        return {}, {}
+    present = {name: bool(saved.get(_key_name(name))) for name in ROLES}
+    bound = {name: saved[_key_name(name) + '_URL'] for name, exists in present.items()
+             if exists and saved.get(_key_name(name) + '_URL')}
+    return present, bound
 
 
 def _certificates(config):

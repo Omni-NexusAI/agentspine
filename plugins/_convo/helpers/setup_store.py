@@ -141,9 +141,9 @@ def normalize(value):
     """Validated settings with their derived fields written. The conversation, classifier and speech catalogs derive the
     runtime protocol older code reads (the endpoints, the decision backend, the speech backend) from what was chosen; the
     result is validated again. Every settings writer stores this, never an unnormalized copy."""
-    from . import convo_classifier_catalog, convo_model_catalog, speech_providers
+    from . import convo_classifier_catalog, speech_providers
     return validate_settings(speech_providers.normalize(convo_classifier_catalog.normalize(
-        convo_model_catalog.normalize(validate_settings(_budget(_own_runtime(value)))))))
+        validate_settings(_budget(_own_runtime(value))))))
 
 
 def _budget(value):

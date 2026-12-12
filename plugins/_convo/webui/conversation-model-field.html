@@ -81,12 +81,11 @@
       <div class="field-label"><div class="field-title" :id="$id('convo-own-key', 'title')">API key</div><div class="field-description" x-text="$store.convoSetup.conversationConvoKeyHint(autosave)"></div></div>
       <div class="field-control convo-model-stack">
         <div class="convo-key-line"><input :type="$store.convoSetup.keyShown(role) ? 'text' : 'password'" data-convo-field="convo-key" autocomplete="new-password" spellcheck="false" :aria-labelledby="$id('convo-own-key', 'title')"
-               :placeholder="$store.convoSetup.credentials[role] ? 'Key saved securely' : 'Optional key'" :value="$store.convoSetup.keyValue(role)"
+               :placeholder="$store.convoSetup.savedKeys[role] ? 'Key saved securely' : 'Optional key'" :value="$store.convoSetup.keyValue(role)" :disabled="$store.convoSetup.keyRemoval[role]?.busy"
                @input="$store.convoSetup.setKey(role, $event.target.value)" @change="autosave && $store.convoSetup.conversationSaveConvoKey()"><button type="button" class="button convo-key-eye" data-convo-field="convo-key-eye" :aria-pressed="$store.convoSetup.keyShown(role) ? 'true' : 'false'" :aria-label="$store.convoSetup.keyShown(role) ? 'Hide the key' : 'Show the key'" @click="$store.convoSetup.toggleKey(role)"><x-icon :name="$store.convoSetup.keyShown(role) ? 'visibility_off' : 'visibility'" aria-hidden="true"></x-icon></button></div>
         <p class="field-description" role="status" data-convo-field="convo-key-note" x-show="$store.convoSetup.keyNote(role)" x-text="$store.convoSetup.keyNote(role)"></p>
-        <button type="button" class="button" x-show="$store.convoSetup.credentials[role]" @click="$store.convoSetup.clearKey(role); autosave && $store.convoSetup.conversationSaveConvoKey()">Remove the saved key</button>
-        <p class="field-description" x-show="!autosave && $store.convoSetup.keys[role] === ''">The saved key will be removed when you save.</p>
-        <p class="field-description" role="status" x-show="$store.convoSetup?.ui?.conversation?.keyNote" x-text="$store.convoSetup?.ui?.conversation?.keyNote"></p>
+        <button type="button" class="button" x-show="$store.convoSetup.savedKeys[role]" :disabled="$store.convoSetup.keyRemoval[role]?.busy" @click="$store.convoSetup.clearKey(role)">Remove the saved key</button>
+        <p class="field-description" role="status" x-text="$store.convoSetup.keyRemoval[role]?.note || $store.convoSetup?.ui?.conversation?.keyNote || ''"></p>
       </div>
     </div></template>
 

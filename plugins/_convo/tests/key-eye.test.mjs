@@ -9,7 +9,7 @@ async function eye(state) {
     const source = await read('setup-store.js');
     const start = source.indexOf('    setKey(role, value)'), end = source.indexOf('    },', source.indexOf('    async toggleKey(role)')) + 6;
     const methods = new Function('return {' + source.slice(start, end) + '}')();
-    return Object.assign(methods, { keys: {}, credentials: {}, revealed: {} }, state);
+    return Object.assign(methods, { keys: {}, savedKeys: {}, revealed: {} }, state);
 }
 
 test('A key being typed is shown from the field; nothing is asked of the server', async () => {
@@ -23,7 +23,7 @@ test('A key being typed is shown from the field; nothing is asked of the server'
 
 test('A saved key is fetched on the click only: whole behind a login, its ending without one, and typing hides it', async () => {
     let answer = { ok: true, whole: true, key: 'saved-test-key-0123', ending: '' };
-    const calls = [], store = await eye({ credentials: { tts: true }, api: async (action, input) => { calls.push([action, input]); return answer; } });
+    const calls = [], store = await eye({ savedKeys: { tts: true }, api: async (action, input) => { calls.push([action, input]); return answer; } });
     assert.equal(store.keyValue('tts'), '');                                                      // nothing before the click
     assert.equal(await store.toggleKey('tts'), true);
     assert.deepEqual([calls, store.keyValue('tts'), store.keyNote('tts')], [[['key_reveal', { role: 'tts' }]], 'saved-test-key-0123', '']);
@@ -43,7 +43,7 @@ test('No saved key, or a failed request, says so and shows nothing', async () =>
     const store = await eye({ api: async () => { throw new Error('offline'); } });
     await store.toggleKey('classifier');
     assert.equal(store.keyNote('classifier'), 'No key is saved for this card.');
-    store.revealed = {}; store.credentials = { classifier: true };
+    store.revealed = {}; store.savedKeys = { classifier: true };
     await store.toggleKey('classifier');
     assert.deepEqual([store.keyShown('classifier'), store.keyNote('classifier')], [false, 'The key could not be shown: offline']);
 });

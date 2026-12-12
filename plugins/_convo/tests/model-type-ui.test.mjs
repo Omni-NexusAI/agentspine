@@ -254,11 +254,11 @@ async function rig({ config = {}, credentials = {}, hostKeys = {}, reactive = tr
     const derive = () => {
         const role = server.config.roles.conversation;
         if (role.provider) role.url = conversationUrl(role);
-        const problem = addressProblem(role.url, role.remote);
+        const problem = addressProblem(role.url, !!role.provider || role.remote);
         if (problem) throw new Error(problem);
     };
     const answer = extra => ({ ok: true, config: plain(server.config), revision: server.revision, readiness: plain(server.readiness || []),
-        credentials: plain(server.credentials), decision_backends: [], providers: [], native: {}, ...(server.facts || {}), ...extra });
+        credentials: plain(server.credentials), saved_keys: plain(server.credentials), decision_backends: [], providers: [], native: {}, ...(server.facts || {}), ...extra });
     const host = {
         chatProviders: [{ value: 'anthropic', label: 'Anthropic' }, { value: 'google', label: 'Google' }, { value: 'lm_studio', label: 'LM Studio' },
                         { value: 'openai', label: 'OpenAI' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'other', label: 'Other OpenAI compatible' },
@@ -640,7 +640,7 @@ test('Closing the editor saves a change still inside its 350 ms at once, and onl
     await f.store.conversationEditorClosed();
     assert.equal(f.sent('setup_patch').length, 2);
     const sent = f.sent('setup_patch').at(-1).changes;
-    assert.deepEqual([sent.some(change => change.path === 'roles.conversation.provider' && change.value === 'google'), sent.some(change => change.path === 'roles.conversation.remote' && change.value === true)], [true, true]);
+    assert.deepEqual([sent.some(change => change.path === 'roles.conversation.provider' && change.value === 'google'), sent.some(change => change.path === 'roles.conversation.remote')], [true, false]);
     f.store.conversationSetProvider('other', true);
     f.role().api_base = 'http:/'; f.store.conversationEdited('roles.conversation.api_base', true);   // held: not an address
     await f.store.conversationEditorClosed();
@@ -652,12 +652,12 @@ test('Closing the editor saves a change still inside its 350 ms at once, and onl
     assert.equal(f.sent('setup_patch').length, before);                           // ... is saved by that modal's Save, not by an old mark
 });
 
-test('An outside provider is saved with its consent; a value the server would refuse waits with its reason: a complete address, a usable context window', async () => {
+test('A selected remote provider saves without a second flag; incomplete addresses and unusable context windows wait', async () => {
     const f = await rig();
     assert.equal(f.store.conversationSetProvider('openai', true), 'openai');
     await f.clock.advance(1000);
-    assert.deepEqual(f.sent('setup_patch').at(-1).changes.map(change => change.path).sort(), ['roles.conversation.provider', 'roles.conversation.remote']);
-    assert.equal(f.server.config.roles.conversation.remote, true);               // the address was the consent: no switch, nothing held
+    assert.deepEqual(f.sent('setup_patch').at(-1).changes.map(change => change.path), ['roles.conversation.provider']);
+    assert.equal(f.server.config.roles.conversation.remote, false);              // the named provider's address is sufficient
     f.role().model = 'gpt-4o-audio-preview'; f.store.conversationEdited('roles.conversation.model', true);
     await f.clock.advance(AUTOSAVE_MS);
     assert.deepEqual(f.sent('setup_patch').at(-1).changes.map(change => change.path), ['roles.conversation.model']);

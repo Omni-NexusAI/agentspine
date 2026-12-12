@@ -3,12 +3,12 @@ import {test} from 'node:test';
 import {loadModule, hostStubs} from './vm-loader.mjs';
 import {settingsMarkup} from './settings-markup.mjs';
 
-async function fixture(handler) {
+async function fixture(handler, confirm = () => true) {
     const calls=[];
     const config={roles:{conversation:{url:'http://local/v1',model:'saved'},classifier:{},tts:{voice:'clone:old'}}};
     const result=()=>({ok:true,config:structuredClone(config),revision:'r1',readiness:[]});
     const bindings=hostStubs({'/js/api.js':{callJsonApi:async(_,payload)=>{calls.push(structuredClone(payload)); return handler ? handler(payload,result) : result();}}});
-    const {namespace}=await loadModule('webui/setup-store.js',{bindings,globals:{window:{confirm:()=>true}}});
+    const {namespace}=await loadModule('webui/setup-store.js',{bindings,globals:{window:{confirm}}});
     return {store:namespace.store,calls};
 }
 
@@ -45,9 +45,59 @@ test('Studio selection refuses to silently save unrelated pending edits',async()
     assert.equal(f.calls.filter(c=>c.action==='setup_save').length,0);assert.equal(f.store.config.roles.tts.voice,'clone:old');
 });
 
-test('Empty key input preserves saved credentials; explicit clear is dirty and sent',async()=>{
-    const f=await fixture();await f.store.load();f.store.setKey('tts','');assert.equal(f.store.dirty,false);
-    f.store.clearKey('tts');assert.equal(f.store.dirty,true);await f.store.save();assert.equal(f.calls.at(-1).keys.tts,'');
+test('Cancel leaves the key, drafts and revision alone', async () => {
+    const f = await fixture((_, read) => ({ ...read(), saved_keys: { conversation: true } }), () => false);
+    await f.store.load();
+    f.store.setKey('conversation', 'typed-key');
+    f.store.config.style = 'unsaved';
+    assert.equal(await f.store.clearKey('conversation'), false);
+    assert.deepEqual(f.calls.map(call => call.action), ['setup_read']);
+    assert.deepEqual([f.store.revision, f.store.keys.conversation, f.store.savedKeys.conversation, f.store.config.style],
+        ['r1', 'typed-key', true, 'unsaved']);
+});
+
+test('Remove saves only the credential immediately; concurrent Save cannot restore it', async () => {
+    let finishRemove;
+    const f = await fixture((payload, read) => {
+        if (payload.action === 'key_remove') return new Promise(resolve => { finishRemove = resolve; });
+        if (payload.action === 'setup_save') return { ...read(), config: payload.config, revision: 'r3',
+            saved_keys: { conversation: !!payload.keys.conversation } };
+        return { ...read(), saved_keys: { conversation: true }, key_bound: { conversation: 'http://local/v1' } };
+    });
+    await f.store.load();
+    f.store.config.style = 'unsaved';
+    f.store.setKey('tts', 'other-draft-key');
+    f.store.setKey('conversation', 'stale-typed-key');
+    f.store.revealed.conversation = { on: true, key: 'mock-revealed' };
+    const removal = f.store.clearKey('conversation');
+    assert.deepEqual(f.calls.at(-1), { action: 'key_remove', role: 'conversation', revision: 'r1' });
+    assert.equal(f.store.savedKeys.conversation, true);
+    const save = f.store.save();
+    finishRemove({ ok: true, revision: 'r2' });
+    assert.equal(await removal, true);
+    assert.equal(await save, true);
+    assert.deepEqual(f.calls.at(-1).keys, { tts: 'other-draft-key' });
+    assert.equal(f.calls.at(-1).revision, 'r2');
+    assert.equal(f.calls.at(-1).config.style, 'unsaved');
+    assert.deepEqual([f.store.savedKeys.conversation, f.store.keyValue('conversation'), f.store.keyBound.conversation],
+        [false, '', undefined]);
+    f.store.setKey('conversation', 'replacement-test-key');
+    await f.store.save();
+    assert.equal(f.calls.at(-1).keys.conversation, 'replacement-test-key');
+    assert.equal(f.store.savedKeys.conversation, true);
+});
+
+test('Failed removal leaves the stored-key indicator, pending input and other edits intact', async () => {
+    const f = await fixture((payload, read) => payload.action === 'key_remove'
+        ? { ok: false, error: 'Convo could not remove the saved key.' }
+        : { ...read(), saved_keys: { classifier: true } });
+    await f.store.load();
+    f.store.setKey('classifier', 'pending-replacement');
+    f.store.config.style = 'unsaved';
+    assert.equal(await f.store.clearKey('classifier'), false);
+    assert.deepEqual([f.store.savedKeys.classifier, f.store.keys.classifier, f.store.config.style, f.store.revision],
+        [true, 'pending-replacement', 'unsaved', 'r1']);
+    assert.match(f.store.keyRemoval.classifier.note, /could not be removed/);
 });
 
 test('Edits made during save remain dirty instead of disappearing',async()=>{

@@ -78,7 +78,7 @@ Convo needs three connections. All three are cards on the Connections tab of Con
 2. **Classifier.** One of: a decision model (it returns a probability for every kind of speech; served by a local decision server and connected through `convo_d1_decider`), System One's decider (see [SYSTEM_ONE.md](SYSTEM_ONE.md)), or an OpenAI-compatible chat model. Only a decision model gives the measured speech gate; a chat classifier keeps fixed thresholds and readiness says so. In an audio conversation the classifier must accept audio; one that cannot is refused at start.
 3. **Speech output.** Kokoro (already loaded in Agent Zero, with its voices cached), an audio.cpp server you run, llama.cpp, Unsloth Studio, OpenAI, or any OpenAI-compatible speech endpoint such as `http://<host>:<port>/v1`. Audio.cpp managed by Convo, with Voice Studio for clone profiles, is optional and needs separate, explicitly approved setup; see `sidecar/AGENTS.md`.
 
-Addresses on this machine and on your own network (LAN, Tailscale) are used as they are. Any other address needs that connection's remote consent and HTTPS. Keys are stored by the host, bound to the address they were entered for, and never returned to the browser. The speech gate thresholds were measured for one decision model on synthetic speech: measure them again (`tests/calibrate_gate.py`) for another model or for real voices.
+Addresses on this machine and on your own network (LAN, Tailscale) support HTTP or HTTPS. Selecting a conversation provider authorizes its configured API base for that model. Public addresses require HTTPS, and ambient listening keeps its own consent setting. Convo-owned keys stay bound to the address where they were entered. **Remove the saved key** asks for confirmation and removes that card's Convo key immediately. The speech gate thresholds were measured for one decision model on synthetic speech and should be measured again for another model or for real voices (`tests/calibrate_gate.py`).
 
 ## Tests
 
@@ -105,7 +105,7 @@ node --experimental-vm-modules --test _convo/tests/*.test.mjs
 
 - Local first. Defaults point at local addresses and nothing is activated without an explicit choice.
 - No automatic fallback. When a model, classifier or speech provider fails, Convo reports it; it never switches to another provider.
-- A remote address needs consent for that connection and HTTPS. Ambient listening with a remote classifier needs its own consent.
+- Public addresses require HTTPS and consent for that connection. Choosing a conversation provider supplies consent for its configured address. Ambient listening with a remote connection needs its own consent.
 - Conversation audio is held in memory only and never written to disk. The exceptions are developer mode's "Record raw and sent", test clips and "Save for replay", each only when you press it, each listed and deletable.
 - A camera picture goes to the model for one reply and is never stored or journaled.
 - Timing marks hold names and numbers, never audio, words or credentials.
